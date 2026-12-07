@@ -1,0 +1,8 @@
+[package]
+name = "webcraft-core"
+description = "Document model, HTML/CSS parsing and serialization, style cascade for WebCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
