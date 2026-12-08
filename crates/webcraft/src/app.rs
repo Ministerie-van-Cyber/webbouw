@@ -15,7 +15,11 @@ use webcraft_core::style::{self, ComputedStyle, MatchedRule};
 
 use crate::images::ImageCache;
 use crate::layout::Layout;
+use crate::mcp::McpServer;
+use crate::mcp_tools::PendingShot;
+use crate::nietje::{self, Nietje};
 use crate::preview::{self, PreviewServer};
+use crate::welcome::Thumbnails;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DragPayload {
@@ -146,6 +150,29 @@ pub struct NewPageDialog {
     pub file_name: String,
 }
 
+pub struct NewProjectDialog {
+    pub name: String,
+    pub location: PathBuf,
+    pub template: usize,
+    pub error: Option<String>,
+}
+
+impl Default for NewProjectDialog {
+    fn default() -> Self {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let docs = home.join("Documents");
+        let base = if docs.is_dir() { docs } else { home };
+        Self { name: "my-site".into(), location: base.join("WebCraft"), template: 1, error: None }
+    }
+}
+
+/// Command-line choices that override saved settings.
+#[derive(Default)]
+pub struct StartOptions {
+    pub paths: Vec<String>,
+    pub mcp: Option<bool>,
+}
+
 pub struct NewRuleDialog {
     pub selector: String,
     pub media: String,
@@ -189,13 +216,27 @@ pub struct WebCraftApp {
     pub show_about: bool,
     pub context_node: Option<NodeId>,
     pub dark: bool,
+    pub new_project: Option<NewProjectDialog>,
+    pub thumbs: Thumbnails,
+    pub app_icon: Option<egui::TextureHandle>,
+    pub mcp: Option<McpServer>,
+    pub mcp_enabled: bool,
+    pub mcp_calls: u64,
+    pub show_mcp: bool,
+    pub pending_shots: Vec<PendingShot>,
+    /// The visible part of the page on the canvas (screen points), for screenshots.
+    pub canvas_rect: Option<egui::Rect>,
+    pub nietje: Nietje,
+    last_title: String,
 }
 
 impl WebCraftApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, args: Vec<String>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, opts: StartOptions) -> Self {
         crate::setup_fonts(&cc.egui_ctx);
         let recent: Vec<String> = cc.storage.and_then(|s| eframe::get_value(s, "recent")).unwrap_or_default();
         let dark: bool = cc.storage.and_then(|s| eframe::get_value(s, "dark")).unwrap_or(true);
+        let mcp_saved: bool = cc.storage.and_then(|s| eframe::get_value(s, "mcp")).unwrap_or(false);
+        let nietje_mode: nietje::Mode = cc.storage.and_then(|s| eframe::get_value(s, "nietje")).unwrap_or(nietje::Mode::Helpful);
         cc.egui_ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         let mut app = Self {
             pages: Vec::new(),
@@ -233,8 +274,22 @@ impl WebCraftApp {
             show_about: false,
             context_node: None,
             dark,
+            new_project: None,
+            thumbs: Thumbnails::default(),
+            app_icon: None,
+            mcp: None,
+            mcp_enabled: false,
+            mcp_calls: 0,
+            show_mcp: false,
+            pending_shots: Vec::new(),
+            canvas_rect: None,
+            nietje: Nietje::new(nietje_mode),
+            last_title: String::new(),
         };
-        for a in args {
+        if opts.mcp.unwrap_or(mcp_saved) {
+            app.set_mcp_enabled(&cc.egui_ctx, true);
+        }
+        for a in opts.paths {
             let p = PathBuf::from(&a);
             if p.is_dir() {
                 app.open_folder(p);
@@ -243,11 +298,6 @@ impl WebCraftApp {
             } else {
                 app.set_status(format!("Not found: {a}"));
             }
-        }
-        if app.pages.is_empty() {
-            let mut page = Page::from_html(TEMPLATES[1].html, None);
-            page.dirty = false;
-            app.pages.push(PageState::new(page));
         }
         app
     }
@@ -464,6 +514,14 @@ impl WebCraftApp {
 
     pub fn create_page(&mut self, template: usize, file_name: &str) {
         let mut page = Page::from_html(TEMPLATES[template].html, None);
+        if file_name.trim().is_empty() {
+            // An untitled page; Save asks where to put it.
+            page.dirty = false;
+            self.pages.push(PageState::new(page));
+            self.active = self.pages.len() - 1;
+            self.code.synced = None;
+            return;
+        }
         let name = if file_name.trim().is_empty() { "untitled.html".to_string() } else { file_name.trim().to_string() };
         let name = if name.ends_with(".html") || name.ends_with(".htm") { name } else { format!("{name}.html") };
         if let Some(root) = &self.project_root {
@@ -495,11 +553,30 @@ impl WebCraftApp {
             return;
         }
         self.pages.remove(i);
-        if self.pages.is_empty() {
-            self.pages.push(PageState::new(Page::from_html(TEMPLATES[0].html, None)));
-        }
-        self.active = self.active.min(self.pages.len() - 1);
+        self.active = self.active.min(self.pages.len().saturating_sub(1));
         self.code.synced = None;
+        self.inline_edit = None;
+        if self.pages.is_empty() {
+            // Back to the start screen.
+            self.new_rule = None;
+            self.canvas_rect = None;
+            self.style_target = StyleTarget::Inline;
+        }
+    }
+
+    /// Closes every page (asking about unsaved ones one at a time) and shows the start screen.
+    pub fn close_all(&mut self) {
+        let mut i = self.pages.len();
+        while i > 0 {
+            i -= 1;
+            let p = &self.pages[i].page;
+            if p.dirty || p.externals.iter().any(|e| e.dirty) {
+                self.active = i;
+                self.confirm_close = Some(i);
+                return;
+            }
+            self.close_page(i, true);
+        }
     }
 
     pub fn any_dirty(&self) -> bool {
@@ -544,7 +621,7 @@ impl WebCraftApp {
         self.inline_edit = None;
     }
 
-    fn is_structural(&self, id: NodeId) -> bool {
+    pub(crate) fn is_structural(&self, id: NodeId) -> bool {
         let doc = &self.ps_ref().page.doc;
         matches!(doc.tag(id), Some("html" | "head" | "body")) || doc.parent(id) == Some(doc.root()) || id == doc.root()
     }
@@ -933,17 +1010,28 @@ impl WebCraftApp {
         let cmd = Modifiers::COMMAND;
         let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
         let typing = ctx.wants_keyboard_input();
-        if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd | Modifiers::SHIFT, Key::S))) {
-            self.save_active_as();
-        }
-        if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::S))) {
-            self.save_active();
+        if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd | Modifiers::SHIFT, Key::O))) {
+            self.dialog_open_folder();
         }
         if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::O))) {
             self.dialog_open_file();
         }
         if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::N))) {
             self.new_page = Some(NewPageDialog { template: 0, file_name: "page.html".into() });
+        }
+        if self.pages.is_empty() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::W))) {
+            let a = self.active;
+            self.close_page(a, false);
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd | Modifiers::SHIFT, Key::S))) {
+            self.save_active_as();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::S))) {
+            self.save_active();
         }
         if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::P))) {
             self.start_preview();
@@ -1060,9 +1148,13 @@ impl WebCraftApp {
                     ui.close_menu();
                     self.dialog_open_file();
                 }
-                if ui.button("Open folder…").clicked() {
+                if ui.add(crate::app::mbtn("Open folder…\tCtrl+Shift+O")).clicked() {
                     ui.close_menu();
                     self.dialog_open_folder();
+                }
+                if ui.button("New project…").clicked() {
+                    ui.close_menu();
+                    self.new_project = Some(NewProjectDialog::default());
                 }
                 ui.menu_button("Open recent", |ui| {
                     if self.recent.is_empty() {
@@ -1081,30 +1173,35 @@ impl WebCraftApp {
                     }
                 });
                 ui.separator();
-                if ui.add(crate::app::mbtn("Save\tCtrl+S")).clicked() {
+                let has_page = !self.pages.is_empty();
+                if ui.add_enabled(has_page, crate::app::mbtn("Save\tCtrl+S")).clicked() {
                     ui.close_menu();
                     self.save_active();
                 }
-                if ui.add(crate::app::mbtn("Save as…\tCtrl+Shift+S")).clicked() {
+                if ui.add_enabled(has_page, crate::app::mbtn("Save as…\tCtrl+Shift+S")).clicked() {
                     ui.close_menu();
                     self.save_active_as();
                 }
-                if ui.button("Save all").clicked() {
+                if ui.add_enabled(has_page, egui::Button::new("Save all")).clicked() {
                     ui.close_menu();
                     self.save_all();
                 }
                 ui.separator();
-                if ui.button("Close page").clicked() {
+                if ui.add_enabled(has_page, crate::app::mbtn("Close page\tCtrl+W")).clicked() {
                     ui.close_menu();
                     let a = self.active;
                     self.close_page(a, false);
+                }
+                if ui.add_enabled(has_page, egui::Button::new("Close all (start screen)")).clicked() {
+                    ui.close_menu();
+                    self.close_all();
                 }
                 if ui.button("Quit").clicked() {
                     ui.close_menu();
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Edit", |ui| {
+            ui.add_enabled_ui(!self.pages.is_empty(), |ui| ui.menu_button("Edit", |ui| {
                 let undo = self.ps_ref().page.undo_label().map(|l| format!("Undo {l}\tCtrl+Z")).unwrap_or("Undo\tCtrl+Z".into());
                 if ui.add_enabled(self.ps_ref().page.can_undo(), crate::app::mbtn(&undo)).clicked() {
                     ui.close_menu();
@@ -1122,7 +1219,7 @@ impl WebCraftApp {
                         self.apply_command(cmd, id);
                     }
                 }
-            });
+            }));
             ui.menu_button("View", |ui| {
                 for d in DEVICES {
                     if ui.selectable_label(self.device == *d, format!("{} {} ({}px)", d.icon, d.name, d.width)).clicked() {
@@ -1149,9 +1246,29 @@ impl WebCraftApp {
                 if ui.checkbox(&mut self.dark, "Dark theme").changed() {
                     ui.ctx().set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
                 }
+                ui.separator();
+                ui.menu_button("Nietje (assistant)", |ui| {
+                    for m in nietje::Mode::ALL {
+                        if ui.selectable_label(self.nietje.mode == m, m.label()).clicked() {
+                            self.nietje.mode = m;
+                            ui.close_menu();
+                        }
+                    }
+                });
+            });
+            ui.menu_button("Tools", |ui| {
+                let mut on = self.mcp_enabled;
+                if ui.checkbox(&mut on, "MCP server for AI assistants").changed() {
+                    let ctx = ui.ctx().clone();
+                    self.set_mcp_enabled(&ctx, on);
+                }
+                if ui.button("MCP setup…").clicked() {
+                    self.show_mcp = true;
+                    ui.close_menu();
+                }
             });
             ui.menu_button("Preview", |ui| {
-                if ui.add(crate::app::mbtn("Open live preview in browser\tCtrl+P")).clicked() {
+                if ui.add_enabled(!self.pages.is_empty(), crate::app::mbtn("Open live preview in browser\tCtrl+P")).clicked() {
                     ui.close_menu();
                     self.start_preview();
                 }
@@ -1286,6 +1403,8 @@ impl WebCraftApp {
     }
 
     fn dialogs(&mut self, ctx: &Context) {
+        self.project_dialog(ctx);
+        self.mcp_window(ctx);
         // New page.
         if let Some(mut d) = self.new_page.take() {
             let mut open = true;
@@ -1363,7 +1482,7 @@ impl WebCraftApp {
                         if self.save_active() {
                             self.close_page(i, true);
                         }
-                        self.active = a.min(self.pages.len() - 1);
+                        self.active = a.min(self.pages.len().saturating_sub(1));
                         keep = false;
                     }
                     if ui.button("Discard").clicked() {
@@ -1418,6 +1537,9 @@ impl WebCraftApp {
                     ("Alt+↑ / Alt+↓", "Move up / down"),
                     ("Ctrl+C / X / V", "Copy / cut / paste element"),
                     ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
+                    ("Ctrl+N / Ctrl+O", "New page / open page"),
+                    ("Ctrl+Shift+O", "Open folder"),
+                    ("Ctrl+W", "Close page (all closed: start screen)"),
                     ("Ctrl+S", "Save page and stylesheets"),
                     ("Ctrl+P", "Live preview in browser"),
                     ("Ctrl+Enter", "Apply code editor changes"),
@@ -1428,6 +1550,99 @@ impl WebCraftApp {
                     });
                 }
             });
+        }
+    }
+}
+
+impl WebCraftApp {
+    fn project_dialog(&mut self, ctx: &Context) {
+        let Some(mut d) = self.new_project.take() else { return };
+        let mut open = true;
+        let mut create = false;
+        egui::Window::new("New project").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
+            egui::Grid::new("new-project").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(260.0));
+                ui.end_row();
+                ui.label("Location");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(crate::welcome::tilde(&d.location)).monospace());
+                    if ui.small_button("Change…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().set_directory(&d.location).pick_folder() {
+                            d.location = p;
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label("Template");
+                egui::ComboBox::from_id_salt("project-template").selected_text(TEMPLATES[d.template].name).show_ui(ui, |ui| {
+                    for (i, t) in TEMPLATES.iter().enumerate() {
+                        ui.selectable_value(&mut d.template, i, t.name).on_hover_text(t.description);
+                    }
+                });
+                ui.end_row();
+            });
+            ui.label(RichText::new(format!("Creates {}", crate::welcome::tilde(&d.location.join(d.name.trim()).join("index.html")))).small().weak());
+            if let Some(e) = &d.error {
+                ui.colored_label(egui::Color32::LIGHT_RED, e);
+            }
+            ui.add_space(4.0);
+            if ui.button("Create project").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                create = true;
+            }
+        });
+        if create {
+            let (loc, name, t) = (d.location.clone(), d.name.clone(), d.template);
+            match self.create_project(&loc, &name, t) {
+                Ok(dir) => self.set_status(format!("Created project {}", dir.display())),
+                Err(e) => {
+                    d.error = Some(e);
+                    self.new_project = Some(d);
+                }
+            }
+        } else if open {
+            self.new_project = Some(d);
+        }
+    }
+
+    fn mcp_window(&mut self, ctx: &Context) {
+        if !self.show_mcp {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("MCP server").collapsible(false).resizable(false).default_width(520.0).open(&mut open).show(ctx, |ui| {
+            ui.label("MCP lets AI assistants such as Claude read and edit the pages open in WebCraft: inspect the outline, change HTML and CSS, insert blocks, take screenshots and save. Every change shows up live and can be undone with Ctrl+Z.");
+            ui.add_space(6.0);
+            let mut on = self.mcp_enabled;
+            if ui.checkbox(&mut on, RichText::new("Enable the MCP server").strong()).changed() {
+                self.set_mcp_enabled(ctx, on);
+            }
+            ui.label(RichText::new("It only listens on this computer (127.0.0.1) and refuses requests from websites.").small().weak());
+            let url = self.mcp.as_ref().map(|m| m.url()).unwrap_or_else(|| format!("http://127.0.0.1:{}/mcp", crate::mcp::DEFAULT_PORT));
+            ui.separator();
+            if self.mcp.is_some() {
+                ui.label(format!("Running on {url} · {} calls so far", self.mcp_calls));
+            } else {
+                ui.label(RichText::new("Not running").weak());
+            }
+            ui.add_space(6.0);
+            let snippet = |ui: &mut egui::Ui, title: &str, text: String| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).strong());
+                    if ui.small_button("Copy").clicked() {
+                        ui.ctx().copy_text(text.clone());
+                    }
+                });
+                let mut t = text;
+                ui.add(egui::TextEdit::multiline(&mut t).code_editor().desired_rows(1).desired_width(f32::INFINITY).interactive(true));
+            };
+            snippet(ui, "Claude Code (terminal)", crate::mcp::claude_code_command(&url));
+            ui.add_space(4.0);
+            snippet(ui, "Claude Desktop & other stdio clients (config file)", crate::mcp::desktop_config(&url));
+            ui.label(RichText::new("Claude Desktop: Settings → Developer → Edit Config, paste the webcraft entry, restart Claude Desktop. Keep WebCraft running with MCP enabled.").small().weak());
+        });
+        if !open {
+            self.show_mcp = false;
         }
     }
 }
@@ -1470,14 +1685,49 @@ impl eframe::App for WebCraftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_quit = true;
         }
-        let title = {
+        // Files dropped on the window.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        for p in dropped {
+            if p.is_dir() {
+                self.open_folder(p);
+            } else if matches!(p.extension().and_then(|e| e.to_str()), Some("html" | "htm")) {
+                self.open_page(&p);
+            } else {
+                self.set_status(format!("Drop an .html file or a folder ({} is neither)", p.display()));
+            }
+        }
+        let title = if self.pages.is_empty() {
+            "WebCraft".to_string()
+        } else {
             let p = &self.ps_ref().page;
             format!("{}{} — WebCraft", p.display_name(), if p.dirty { " ●" } else { "" })
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        if self.last_title != title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+        self.poll_mcp(ctx);
 
-        if self.inline_edit.is_none() && self.new_page.is_none() && self.new_rule.is_none() {
+        if self.inline_edit.is_none() && self.new_page.is_none() && self.new_rule.is_none() && self.new_project.is_none() {
             self.shortcuts(ctx);
+        }
+
+        if self.pages.is_empty() {
+            egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu_bar(ui));
+            if let Some((s, t)) = &self.status {
+                if t.elapsed() < Duration::from_secs(6) {
+                    let s = s.clone();
+                    egui::TopBottomPanel::bottom("status").show(ctx, |ui| ui.label(RichText::new(s).small()));
+                }
+            }
+            let area = egui::CentralPanel::default().show(ctx, |ui| self.welcome_ui(ui)).response.rect;
+            self.dialogs(ctx);
+            self.nietje_tick();
+            self.nietje_show(ctx, area);
+            if self.mcp.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            return;
         }
         self.validate_style_target();
 
@@ -1525,17 +1775,28 @@ impl eframe::App for WebCraftApp {
             });
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(ctx.style().visuals.extreme_bg_color)).show(ctx, |ui| {
-            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 2)).fill(ctx.style().visuals.panel_fill).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.page_tabs(ui);
-            });
-            self.canvas_ui(ui);
-        });
+        let central = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(ctx.style().visuals.extreme_bg_color))
+            .show(ctx, |ui| {
+                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 2)).fill(ctx.style().visuals.panel_fill).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.page_tabs(ui);
+                });
+                if self.pages.is_empty() {
+                    return;
+                }
+                self.canvas_ui(ui);
+            })
+            .response
+            .rect;
 
         self.dialogs(ctx);
-        self.sync_preview();
-        if self.preview.is_some() {
+        if !self.pages.is_empty() {
+            self.sync_preview();
+            self.nietje_tick();
+        }
+        self.nietje_show(ctx, central);
+        if self.preview.is_some() || self.mcp.is_some() {
             ctx.request_repaint_after(Duration::from_millis(300));
         }
     }
@@ -1543,6 +1804,8 @@ impl eframe::App for WebCraftApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "recent", &self.recent);
         eframe::set_value(storage, "dark", &self.dark);
+        eframe::set_value(storage, "mcp", &self.mcp_enabled);
+        eframe::set_value(storage, "nietje", &self.nietje.mode);
     }
 }
 

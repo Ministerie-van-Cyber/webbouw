@@ -4,5 +4,6 @@ description = "Document model, HTML/CSS parsing and serialization, style cascade
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]

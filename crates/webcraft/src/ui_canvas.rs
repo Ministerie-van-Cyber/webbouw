@@ -135,6 +135,7 @@ impl WebCraftApp {
             painter.add(egui::epaint::Shadow { offset: [0, 4], blur: 18, spread: 0, color: Color32::from_black_alpha(70) }.as_shape(page_rect, 0.0));
             painter.rect_filled(page_rect, 0.0, layout.page_bg);
             let page_painter = painter.with_clip_rect(page_rect.intersect(painter.clip_rect()));
+            self.canvas_rect = Some(page_rect.intersect(painter.clip_rect()));
             paint_layout(&page_painter, &layout, origin.to_vec2(), &mut self.images);
             // Device label.
             painter.text(

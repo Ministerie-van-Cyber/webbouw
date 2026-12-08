@@ -1,13 +1,17 @@
 //! WebCraft – a visual HTML & CSS page editor written in Rust.
 //!
-//! Usage: `webcraft [page.html | site-folder]`
+//! Usage: `webcraft [options] [page.html | site-folder]…` (see `webcraft --help`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod highlight;
+mod icon;
 mod images;
 mod layout;
+mod mcp;
+mod mcp_tools;
+mod nietje;
 mod paint;
 mod preview;
 mod ui_canvas;
@@ -17,6 +21,7 @@ mod ui_element;
 mod ui_side;
 mod ui_style;
 mod ui_tree;
+mod welcome;
 
 use std::sync::Arc;
 
@@ -46,15 +51,79 @@ pub fn setup_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+const HELP: &str = "WebCraft – a visual HTML & CSS editor
+
+Usage: webcraft [options] [page.html | site-folder]…
+
+Without arguments WebCraft opens its start screen.
+
+Options:
+  --mcp                  start the MCP server for AI assistants (remembered)
+  --no-mcp               don't start the MCP server (remembered)
+  --mcp-bridge [url]     run as a stdio MCP server that forwards to a running
+                         WebCraft (default http://127.0.0.1:7879/mcp); no window
+  --write-icon <file>    write the app icon (.png 512×512 or .ico) and exit
+  -h, --help             show this help
+  -V, --version          show the version
+";
+
 fn main() -> eframe::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut opts = app::StartOptions::default();
+    let mut args = std::env::args().skip(1).peekable();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                print!("{HELP}");
+                return Ok(());
+            }
+            "-V" | "--version" => {
+                println!("webcraft {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--mcp" => opts.mcp = Some(true),
+            "--no-mcp" => opts.mcp = Some(false),
+            "--mcp-bridge" => {
+                let url = match args.peek() {
+                    Some(u) if u.starts_with("http") => args.next().unwrap(),
+                    _ => format!("http://127.0.0.1:{}/mcp", mcp::DEFAULT_PORT),
+                };
+                if let Err(e) = mcp::run_bridge(&url) {
+                    eprintln!("webcraft: {e}");
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            "--write-icon" => {
+                let Some(path) = args.next() else {
+                    eprintln!("webcraft: --write-icon needs a file name");
+                    std::process::exit(2);
+                };
+                // ICO files (Windows shortcuts) can be at most 256×256.
+                let size = if path.to_ascii_lowercase().ends_with(".ico") { 256 } else { 512 };
+                if let Err(e) = icon::write_png(std::path::Path::new(&path), size) {
+                    eprintln!("webcraft: {e}");
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            // macOS adds this when an app is started from Finder.
+            s if s.starts_with("-psn_") => {}
+            s if s.starts_with("--") => {
+                eprintln!("webcraft: unknown option {s} (see --help)");
+                std::process::exit(2);
+            }
+            _ => opts.paths.push(a),
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WebCraft")
             .with_app_id("webcraft")
+            .with_icon(Arc::new(icon::egui_icon(256)))
             .with_inner_size([1500.0, 920.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_min_inner_size([900.0, 560.0])
+            .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("WebCraft", options, Box::new(move |cc| Ok(Box::new(app::WebCraftApp::new(cc, args)))))
+    eframe::run_native("WebCraft", options, Box::new(move |cc| Ok(Box::new(app::WebCraftApp::new(cc, opts)))))
 }
