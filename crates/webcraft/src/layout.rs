@@ -1157,7 +1157,9 @@ impl<'a> Engine<'a> {
                     let m = eng.mark();
                     let nr = if eng.doc.is_element(*c) {
                         let mh = r.margin_top + r.margin_bottom;
-                        eng.layout_box(*c, 0.0, 0.0, *cw, None, Forced { width: Some(*cw - (r.outer.x - r.outer.x)), height: Some(height - mh), shrink: false })
+                        let cs = eng.style(*c);
+                        let mm = eng.resolve4(&cs.margin, *cw);
+                        eng.layout_box(*c, 0.0, 0.0, *cw, None, Forced { width: Some(*cw - mm[1] - mm[3]), height: Some(height - mh), shrink: false })
                     } else {
                         let ir = eng.layout_inline(&[*c], id, 0.0, 0.0, *cw);
                         BoxResult { outer: vec2(*cw, ir.height), baseline: ir.baseline, ..Default::default() }
