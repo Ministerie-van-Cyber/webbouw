@@ -50,6 +50,10 @@ impl WebCraftApp {
                 }
             }
             CodeTab::Sheet(src) => {
+                if !self.ps_ref().page.is_sheet_editable(src) {
+                    self.code.error = Some("This stylesheet is read-only.".into());
+                    return;
+                }
                 self.page().checkpoint("Edit stylesheet");
                 self.page().set_sheet_text(src, &text);
             }
@@ -115,15 +119,35 @@ impl WebCraftApp {
         if let Some(e) = &self.code.error {
             ui.colored_label(egui::Color32::LIGHT_RED, e);
         }
+        let read_only = match self.code.tab {
+            CodeTab::Sheet(src) => !self.ps_ref().page.is_sheet_editable(src),
+            _ => false,
+        };
+        if read_only {
+            ui.label(RichText::new("Read-only: this stylesheet comes from a framework (CDN link or generated from Tailwind classes).").weak().small());
+        }
         let lang = if matches!(self.code.tab, CodeTab::Sheet(_)) { Lang::Css } else { Lang::Html };
         let dark = ui.visuals().dark_mode;
         let mut layouter = |ui: &Ui, text: &str, wrap: f32| {
+            // Highlighting very large framework sheets every frame is too slow.
+            if text.len() > 60_000 {
+                let font = egui::FontId::monospace(13.0);
+                let color = ui.visuals().text_color();
+                let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, wrap);
+                job.wrap.max_width = wrap;
+                return ui.fonts(|f| f.layout_job(job));
+            }
             let mut job = highlight(text, lang, dark, 13.0);
             job.wrap.max_width = wrap;
             ui.fonts(|f| f.layout_job(job))
         };
         let mut apply = false;
         egui::ScrollArea::both().id_salt("code_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            if read_only {
+                let mut text = self.code.text.as_str();
+                ui.add(egui::TextEdit::multiline(&mut text).code_editor().desired_width(f32::INFINITY).desired_rows(12).layouter(&mut layouter));
+                return;
+            }
             let resp = ui.add(
                 egui::TextEdit::multiline(&mut self.code.text)
                     .code_editor()

@@ -37,6 +37,15 @@ impl WebCraftApp {
             if ui.button("+ CSS file…").on_hover_text("Create a stylesheet file and link it").clicked() {
                 self.new_css_file();
             }
+            ui.menu_button("+ Framework", |ui| {
+                for fw in [webcraft_core::frameworks::Framework::Bootstrap, webcraft_core::frameworks::Framework::Tailwind] {
+                    let linked = webcraft_core::frameworks::uses(&self.ps_ref().page.doc, fw);
+                    if ui.add_enabled(!linked, egui::Button::new(if linked { format!("{} (linked)", fw.name()) } else { format!("Add {}", fw.name()) })).clicked() {
+                        self.add_framework(fw);
+                        ui.close_menu();
+                    }
+                }
+            });
         });
         ui.separator();
         let filter = self.css_filter.to_lowercase();
@@ -57,12 +66,18 @@ impl WebCraftApp {
                     (l, l)
                 }
                 SheetSource::StyleElement(_) => (true, true),
+                SheetSource::Generated => (false, false),
             };
             let rules = info.sheet.rules();
-            let title = format!("{}  ({} rules){}", info.name, rules.len(), if local { "" } else { " – remote, read-only" });
-            egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("sheet", format!("{:?}", info.source))).default_open(true).show(ui, |ui| {
+            let note = match info.source {
+                SheetSource::Generated => " – generated from classes, read-only",
+                _ if !local => " – remote, read-only",
+                _ => "",
+            };
+            let title = format!("{}  ({} rules){note}", info.name, rules.len());
+            egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("sheet", format!("{:?}", info.source))).default_open(editable).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.small_button("Edit source").clicked() {
+                    if ui.small_button(if editable { "Edit source" } else { "View source" }).clicked() {
                         self.show_code = true;
                         self.code.tab = CodeTab::Sheet(info.source);
                         self.code.dirty = false;

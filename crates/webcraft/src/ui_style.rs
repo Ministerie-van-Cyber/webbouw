@@ -157,9 +157,14 @@ impl WebCraftApp {
         let label = self.ps_ref().page.doc.label(sel);
         ui.radio_value(&mut self.style_target, StyleTarget::Inline, RichText::new(format!("{label}  (inline style)")).monospace())
             .on_hover_text("Styles are written into this element's style attribute");
+        let mut framework_rules: Vec<String> = Vec::new();
         for m in &matched {
             let src = sheet_names.get(m.sheet).map(|s| s.0);
             let Some(src) = src else { continue };
+            if !self.ps_ref().page.is_sheet_editable(src) {
+                framework_rules.push(m.selector.clone());
+                continue;
+            }
             let mut text = RichText::new(&m.selector).monospace();
             if !m.media_active {
                 text = text.weak();
@@ -171,6 +176,11 @@ impl WebCraftApp {
                 info.push_str(&format!("  @media {q}{}", if m.media_active { "" } else { " (inactive at this width)" }));
             }
             r.on_hover_text(info);
+        }
+        if !framework_rules.is_empty() {
+            let shown: Vec<&str> = framework_rules.iter().rev().take(12).map(|s| s.as_str()).collect();
+            ui.label(RichText::new(format!("Framework rules: {}{}", shown.join("  "), if framework_rules.len() > 12 { "  …" } else { "" })).small().weak().monospace())
+                .on_hover_text("Rules from Bootstrap or generated Tailwind utilities are read-only. Change classes in the Element tab, or override them here.");
         }
         ui.horizontal(|ui| {
             if ui.button("+ New CSS rule…").clicked() {

@@ -1620,12 +1620,32 @@ fn substitute_vars(value: &str, vars: &HashMap<String, String>, depth: u32) -> S
 fn compute_element(doc: &Document, id: NodeId, parent: &ComputedStyle, rules: &[CompiledRule], root_font: f32, viewport: (f32, f32)) -> ComputedStyle {
     let decls = matched_declarations(doc, id, rules);
     let mut s = ComputedStyle::inherit_from(parent);
-    // Custom properties first.
+    // Custom properties first. Collect them all, then resolve, so a variable can use one that
+    // is set by a later rule on the same element (as Tailwind's gradients do).
+    let own: Vec<&String> = decls.iter().filter(|d| d.property.starts_with("--")).map(|d| &d.property).collect();
     for d in &decls {
         if d.property.starts_with("--") {
-            let v = substitute_vars(&d.value, &s.vars, 0);
-            s.vars.insert(d.property.clone(), v);
+            s.vars.insert(d.property.clone(), d.value.clone());
         }
+    }
+    let raw = s.vars.clone();
+    for name in own {
+        let Some(v) = raw.get(name) else { continue };
+        if !v.contains("var(") {
+            continue;
+        }
+        let resolved = if v.contains(name.as_str()) {
+            // A self-reference falls back to the inherited value.
+            let mut scope = raw.clone();
+            match parent.vars.get(name) {
+                Some(pv) => scope.insert(name.clone(), pv.clone()),
+                None => scope.remove(name),
+            };
+            substitute_vars(v, &scope, 0)
+        } else {
+            substitute_vars(v, &raw, 0)
+        };
+        s.vars.insert(name.clone(), resolved);
     }
     let resolved: Vec<(String, String)> = decls
         .iter()

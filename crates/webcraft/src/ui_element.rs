@@ -25,6 +25,9 @@ impl WebCraftApp {
     pub fn known_classes(&mut self) -> Vec<String> {
         let mut set = BTreeSet::new();
         for s in self.page().sheets() {
+            if s.source == webcraft_core::page::SheetSource::Generated {
+                continue;
+            }
             for (_, _, r) in s.sheet.rules() {
                 for part in r.selector.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '.')) {
                     for (i, cls) in part.split('.').enumerate() {
@@ -103,20 +106,13 @@ impl WebCraftApp {
         ui.label(RichText::new("Classes").strong());
         ui.horizontal_wrapped(|ui| {
             let mut remove = None;
+            // One widget per class so long (Tailwind/Bootstrap) class lists wrap.
+            let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.5);
             for c in el.classes() {
-                egui::Frame::NONE
-                    .fill(ui.visuals().selection.bg_fill.gamma_multiply(0.5))
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin::symmetric(6, 2))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            ui.label(RichText::new(format!(".{c}")).monospace());
-                            if ui.add(egui::Button::new("×").small().frame(false)).clicked() {
-                                remove = Some(c.to_string());
-                            }
-                        });
-                    });
+                let chip = egui::Button::new(RichText::new(format!(".{c}  ×")).monospace()).fill(fill).corner_radius(8.0);
+                if ui.add(chip).on_hover_text(format!("Remove class {c}")).clicked() {
+                    remove = Some(c.to_string());
+                }
             }
             if let Some(c) = remove {
                 self.page().checkpoint("Remove class");
@@ -162,6 +158,49 @@ impl WebCraftApp {
                 .on_hover_text("Classes defined in the stylesheets");
             }
         });
+        // Autocomplete: Tailwind utilities (when the page uses Tailwind) and classes from the stylesheets.
+        let word = if self.new_class.ends_with(char::is_whitespace) { "" } else { self.new_class.split_whitespace().last().unwrap_or("") };
+        let word = word.trim_start_matches('.').to_string();
+        if !word.is_empty() {
+            let mut hints: Vec<String> = Vec::new();
+            if webcraft_core::tailwind::uses_tailwind(&self.ps_ref().page.doc) {
+                hints.extend(webcraft_core::tailwind::suggestions(&word, 14));
+            }
+            for k in known.iter().filter(|k| k.starts_with(word.as_str()) && **k != word) {
+                if hints.len() >= 20 {
+                    break;
+                }
+                if !hints.contains(k) {
+                    hints.push(k.clone());
+                }
+            }
+            hints.retain(|h| !el.has_class(h));
+            if !hints.is_empty() {
+                let mut pick = None;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                    for h in &hints {
+                        if ui.add(egui::Button::new(RichText::new(h).monospace().small())).clicked() {
+                            pick = Some(h.clone());
+                        }
+                    }
+                });
+                if let Some(h) = pick {
+                    let mut words: Vec<String> = self.new_class.split_whitespace().map(str::to_string).collect();
+                    words.pop();
+                    words.push(h);
+                    let classes = words;
+                    self.page().checkpoint("Add class");
+                    if let Some(e) = self.page().doc.element_mut(id) {
+                        for c in classes {
+                            e.add_class(c.trim_start_matches('.'));
+                        }
+                    }
+                    self.page().touch();
+                    self.new_class.clear();
+                }
+            }
+        }
 
         // Element specific helpers.
         match el.tag.as_str() {

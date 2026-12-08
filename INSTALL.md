@@ -88,5 +88,10 @@ Download the new zip, unpack it and run the install script again. Your settings 
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall  # Windows
 ```
 
-Settings (recent files, theme, MCP and Nietje choices) live in `~/.local/share/webcraft`
+Settings (recent files, theme, MCP, Nietje and AI choices; and `ai-keys.json` if you let
+WebCraft remember AI API keys) live in `~/.local/share/webcraft`
 (Linux), `~/Library/Application Support/WebCraft` (macOS) or `%APPDATA%\WebCraft` (Windows).
+The uninstaller leaves them in place; delete that folder to remove them too.
+
+The build needs only Rust and a C compiler that your platform already uses for Rust (no CMake):
+HTTPS for the optional AI assistant uses rustls with *ring* and the system's certificate store.

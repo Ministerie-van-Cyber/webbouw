@@ -9,6 +9,7 @@ use egui::{Context, Key, KeyboardShortcut, Modifiers, RichText};
 use webcraft_core::css::{self, RuleRef};
 use webcraft_core::dom::NodeId;
 use webcraft_core::html::{self, WriteOptions};
+use webcraft_core::frameworks::{self, Framework};
 use webcraft_core::library::{BLOCKS, TEMPLATES};
 use webcraft_core::page::{InsertPosition, Page, SheetSource};
 use webcraft_core::style::{self, ComputedStyle, MatchedRule};
@@ -224,6 +225,7 @@ pub struct WebCraftApp {
     pub mcp_calls: u64,
     pub show_mcp: bool,
     pub pending_shots: Vec<PendingShot>,
+    pub ai: crate::ai::AiPanel,
     /// The visible part of the page on the canvas (screen points), for screenshots.
     pub canvas_rect: Option<egui::Rect>,
     pub nietje: Nietje,
@@ -237,6 +239,7 @@ impl WebCraftApp {
         let dark: bool = cc.storage.and_then(|s| eframe::get_value(s, "dark")).unwrap_or(true);
         let mcp_saved: bool = cc.storage.and_then(|s| eframe::get_value(s, "mcp")).unwrap_or(false);
         let nietje_mode: nietje::Mode = cc.storage.and_then(|s| eframe::get_value(s, "nietje")).unwrap_or(nietje::Mode::Helpful);
+        let ai_settings: crate::ai::AiSettings = cc.storage.and_then(|s| eframe::get_value(s, "ai")).unwrap_or_default();
         cc.egui_ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
         let mut app = Self {
             pages: Vec::new(),
@@ -282,6 +285,7 @@ impl WebCraftApp {
             mcp_calls: 0,
             show_mcp: false,
             pending_shots: Vec::new(),
+            ai: crate::ai::AiPanel::new(ai_settings),
             canvas_rect: None,
             nietje: Nietje::new(nietje_mode),
             last_title: String::new(),
@@ -757,6 +761,12 @@ impl WebCraftApp {
             return;
         }
         self.page().checkpoint(&format!("Insert {}", block.name));
+        let mut linked = None;
+        if let Some(fw) = block.framework() {
+            if frameworks::ensure(self.page(), fw) {
+                linked = Some(fw.name());
+            }
+        }
         let ids = self.page().insert_html(block.html, target, pos);
         if !block.css.is_empty() {
             self.add_missing_css(block.css);
@@ -765,7 +775,24 @@ impl WebCraftApp {
             self.select(Some(*first));
             self.ps().scroll_to_selection = true;
         }
-        self.set_status(format!("Inserted {}", block.name));
+        match linked {
+            Some(fw) => self.set_status(format!("Inserted {} and linked {fw} into the page", block.name)),
+            None => self.set_status(format!("Inserted {}", block.name)),
+        }
+    }
+
+    /// Links Bootstrap or Tailwind into the active page (undoable).
+    pub fn add_framework(&mut self, fw: Framework) {
+        if self.pages.is_empty() {
+            return;
+        }
+        if frameworks::uses(&self.ps_ref().page.doc, fw) {
+            self.set_status(format!("{} is already linked in this page", fw.name()));
+            return;
+        }
+        self.page().checkpoint(&format!("Add {}", fw.name()));
+        frameworks::ensure(self.page(), fw);
+        self.set_status(format!("{} added – its classes now style the canvas", fw.name()));
     }
 
     /// Adds rules whose selectors don't exist yet in any of the page's stylesheets.
@@ -917,6 +944,7 @@ impl WebCraftApp {
             let sheets = self.page().sheets();
             sheets.get(sheet_idx).map(|s| s.source)
         };
+        let src = src.filter(|s| self.ps_ref().page.is_sheet_editable(*s));
         let src = match src {
             Some(s) => s,
             None => self.default_sheet(),
@@ -1257,6 +1285,33 @@ impl WebCraftApp {
                 });
             });
             ui.menu_button("Tools", |ui| {
+                let has_page = !self.pages.is_empty();
+                ui.add_enabled_ui(has_page, |ui| {
+                    ui.menu_button("Frameworks", |ui| {
+                        for fw in [Framework::Bootstrap, Framework::Tailwind] {
+                            let linked = has_page && frameworks::uses(&self.ps_ref().page.doc, fw);
+                            let label = if linked { format!("✔ {} linked", fw.name()) } else { format!("Add {}", fw.name()) };
+                            if ui.add_enabled(!linked, egui::Button::new(label)).clicked() {
+                                self.add_framework(fw);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                let mut ai_on = self.ai.settings.enabled;
+                if ui.checkbox(&mut ai_on, "AI assistant (bring your own model)").changed() {
+                    self.ai.settings.enabled = ai_on;
+                    self.ai.open = ai_on;
+                    if ai_on && self.ai.settings.configs.is_empty() {
+                        self.ai.show_settings = true;
+                    }
+                }
+                if ui.button("AI settings…").clicked() {
+                    self.ai.show_settings = true;
+                    ui.close_menu();
+                }
+                ui.separator();
                 let mut on = self.mcp_enabled;
                 if ui.checkbox(&mut on, "MCP server for AI assistants").changed() {
                     let ctx = ui.ctx().clone();
@@ -1332,6 +1387,10 @@ impl WebCraftApp {
             ui.toggle_value(&mut self.show_code, "</> Code");
             ui.toggle_value(&mut self.show_outlines, "Outlines");
             ui.separator();
+            if self.ai.settings.enabled {
+                let label = if self.ai.busy() { "✨ AI ●" } else { "✨ AI" };
+                ui.toggle_value(&mut self.ai.open, label).on_hover_text("Show the AI assistant next to the canvas");
+            }
             let label = if self.preview.is_some() { "🌐 Preview ●" } else { "🌐 Preview" };
             if ui.button(label).on_hover_text("Open a live preview in your browser (Ctrl+P)").clicked() {
                 self.start_preview();
@@ -1403,6 +1462,7 @@ impl WebCraftApp {
     }
 
     fn dialogs(&mut self, ctx: &Context) {
+        self.ai_settings_window(ctx);
         self.project_dialog(ctx);
         self.mcp_window(ctx);
         // New page.
@@ -1438,7 +1498,14 @@ impl WebCraftApp {
         if let Some(mut d) = self.new_rule.take() {
             let mut open = true;
             let mut create = false;
-            let names: Vec<String> = self.page().sheets().iter().map(|s| s.name.clone()).collect();
+            let names: Vec<(usize, String)> = {
+                let all: Vec<(usize, SheetSource, String)> = self.page().sheets().iter().enumerate().map(|(i, s)| (i, s.source, s.name.clone())).collect();
+                let page = &self.ps_ref().page;
+                all.into_iter().filter(|(_, src, _)| page.is_sheet_editable(*src)).map(|(i, _, n)| (i, n)).collect()
+            };
+            if !names.iter().any(|(i, _)| *i == d.sheet) {
+                d.sheet = names.last().map_or(usize::MAX, |(i, _)| *i);
+            }
             egui::Window::new("New CSS rule").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Selector");
@@ -1449,9 +1516,10 @@ impl WebCraftApp {
                     ui.add_enabled(d.use_media, egui::TextEdit::singleline(&mut d.media).desired_width(180.0));
                 });
                 if !names.is_empty() {
-                    egui::ComboBox::from_label("Stylesheet").selected_text(names.get(d.sheet).cloned().unwrap_or_default()).show_ui(ui, |ui| {
-                        for (i, n) in names.iter().enumerate() {
-                            ui.selectable_value(&mut d.sheet, i, n);
+                    let current = names.iter().find(|(i, _)| *i == d.sheet).map(|(_, n)| n.clone()).unwrap_or_default();
+                    egui::ComboBox::from_label("Stylesheet").selected_text(current).show_ui(ui, |ui| {
+                        for (i, n) in names.iter() {
+                            ui.selectable_value(&mut d.sheet, *i, n);
                         }
                     });
                 }
@@ -1707,6 +1775,7 @@ impl eframe::App for WebCraftApp {
             self.last_title = title;
         }
         self.poll_mcp(ctx);
+        self.poll_ai(ctx);
 
         if self.inline_edit.is_none() && self.new_page.is_none() && self.new_rule.is_none() && self.new_project.is_none() {
             self.shortcuts(ctx);
@@ -1769,6 +1838,10 @@ impl eframe::App for WebCraftApp {
             });
         });
 
+        if self.ai.settings.enabled && self.ai.open {
+            egui::SidePanel::right("ai").default_width(340.0).width_range(260.0..=640.0).show(ctx, |ui| self.ai_panel_ui(ui));
+        }
+
         if self.show_code {
             egui::TopBottomPanel::bottom("code").resizable(true).default_height(260.0).height_range(120.0..=800.0).show(ctx, |ui| {
                 self.code_ui(ui);
@@ -1806,6 +1879,7 @@ impl eframe::App for WebCraftApp {
         eframe::set_value(storage, "dark", &self.dark);
         eframe::set_value(storage, "mcp", &self.mcp_enabled);
         eframe::set_value(storage, "nietje", &self.nietje.mode);
+        eframe::set_value(storage, "ai", &self.ai.settings);
     }
 }
 

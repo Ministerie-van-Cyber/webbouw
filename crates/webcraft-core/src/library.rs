@@ -8,7 +8,18 @@ pub struct Block {
     pub css: &'static str,
 }
 
-pub const CATEGORIES: &[&str] = &["Text", "Basic", "Layout", "Forms", "Media", "Sections"];
+pub const CATEGORIES: &[&str] = &["Text", "Basic", "Layout", "Forms", "Media", "Sections", "Bootstrap", "Tailwind"];
+
+impl Block {
+    /// The CSS framework a block is written for; inserting it links the framework into the page.
+    pub fn framework(&self) -> Option<crate::frameworks::Framework> {
+        match self.category {
+            "Bootstrap" => Some(crate::frameworks::Framework::Bootstrap),
+            "Tailwind" => Some(crate::frameworks::Framework::Tailwind),
+            _ => None,
+        }
+    }
+}
 
 pub const BLOCKS: &[Block] = &[
     // Text
@@ -87,6 +98,117 @@ pub const BLOCKS: &[Block] = &[
         category: "Sections",
         html: "<footer class=\"site-footer\">\n<p>&copy; 2026 Your Company. All rights reserved.</p>\n</footer>",
         css: ".site-footer {\n  padding: 32px;\n  text-align: center;\n  background-color: #1f2430;\n  color: #aab1c2;\n}",
+    },
+
+    // Bootstrap 5
+    Block {
+        name: "Bootstrap navbar",
+        category: "Bootstrap",
+        html: "<nav class=\"navbar navbar-expand-lg bg-body-tertiary\">\n<div class=\"container\">\n<a class=\"navbar-brand\" href=\"#\">Brand</a>\n<button class=\"navbar-toggler\" type=\"button\" data-bs-toggle=\"collapse\" data-bs-target=\"#mainNav\"><span class=\"navbar-toggler-icon\"></span></button>\n<div class=\"collapse navbar-collapse\" id=\"mainNav\">\n<ul class=\"navbar-nav ms-auto\">\n<li class=\"nav-item\"><a class=\"nav-link active\" href=\"#\">Home</a></li>\n<li class=\"nav-item\"><a class=\"nav-link\" href=\"#\">Features</a></li>\n<li class=\"nav-item\"><a class=\"nav-link\" href=\"#\">Pricing</a></li>\n<li class=\"nav-item\"><a class=\"nav-link\" href=\"#\">Contact</a></li>\n</ul>\n</div>\n</div>\n</nav>",
+        css: "",
+    },
+    Block {
+        name: "Bootstrap hero",
+        category: "Bootstrap",
+        html: "<section class=\"py-5 text-center bg-body-tertiary\">\n<div class=\"container py-5\">\n<h1 class=\"display-4 fw-bold\">Build something great</h1>\n<p class=\"lead mb-4\">A short sentence that explains what this page is about and why it matters.</p>\n<a href=\"#\" class=\"btn btn-primary btn-lg me-2\">Get started</a>\n<a href=\"#\" class=\"btn btn-outline-secondary btn-lg\">Learn more</a>\n</div>\n</section>",
+        css: "",
+    },
+    Block {
+        name: "Bootstrap cards",
+        category: "Bootstrap",
+        html: "<div class=\"container py-5\">\n<div class=\"row row-cols-1 row-cols-md-3 g-4\">\n<div class=\"col\"><div class=\"card h-100\"><div class=\"card-body\"><h5 class=\"card-title\">Fast</h5><p class=\"card-text\">Everything is designed to load quickly and feel responsive.</p><a href=\"#\" class=\"btn btn-primary\">Read more</a></div></div></div>\n<div class=\"col\"><div class=\"card h-100\"><div class=\"card-body\"><h5 class=\"card-title\">Flexible</h5><p class=\"card-text\">Rearrange, restyle and extend each part as you like.</p><a href=\"#\" class=\"btn btn-primary\">Read more</a></div></div></div>\n<div class=\"col\"><div class=\"card h-100\"><div class=\"card-body\"><h5 class=\"card-title\">Friendly</h5><p class=\"card-text\">Clear structure that is easy to read and maintain.</p><a href=\"#\" class=\"btn btn-primary\">Read more</a></div></div></div>\n</div>\n</div>",
+        css: "",
+    },
+    Block {
+        name: "Bootstrap card",
+        category: "Bootstrap",
+        html: "<div class=\"card\" style=\"width: 18rem;\">\n<div class=\"card-body\">\n<h5 class=\"card-title\">Card title</h5>\n<p class=\"card-text\">Some supporting text for this card.</p>\n<a href=\"#\" class=\"btn btn-primary\">Go somewhere</a>\n</div>\n</div>",
+        css: "",
+    },
+    Block {
+        name: "Bootstrap grid",
+        category: "Bootstrap",
+        html: "<div class=\"container\">\n<div class=\"row\">\n<div class=\"col-md-4\"><p>Column one</p></div>\n<div class=\"col-md-4\"><p>Column two</p></div>\n<div class=\"col-md-4\"><p>Column three</p></div>\n</div>\n</div>",
+        css: "",
+    },
+    Block {
+        name: "Bootstrap buttons",
+        category: "Bootstrap",
+        html: "<div class=\"d-flex flex-wrap gap-2\">\n<button type=\"button\" class=\"btn btn-primary\">Primary</button>\n<button type=\"button\" class=\"btn btn-secondary\">Secondary</button>\n<button type=\"button\" class=\"btn btn-success\">Success</button>\n<button type=\"button\" class=\"btn btn-outline-primary\">Outline</button>\n</div>",
+        css: "",
+    },
+    Block {
+        name: "Bootstrap alert",
+        category: "Bootstrap",
+        html: "<div class=\"alert alert-primary\" role=\"alert\">A simple primary alert – check it out!</div>",
+        css: "",
+    },
+    Block {
+        name: "Bootstrap form",
+        category: "Bootstrap",
+        html: "<form class=\"container py-4\" style=\"max-width: 480px;\">\n<div class=\"mb-3\"><label for=\"email\" class=\"form-label\">Email address</label><input type=\"email\" class=\"form-control\" id=\"email\" placeholder=\"name@example.com\"></div>\n<div class=\"mb-3\"><label for=\"message\" class=\"form-label\">Message</label><textarea class=\"form-control\" id=\"message\" rows=\"3\"></textarea></div>\n<div class=\"mb-3 form-check\"><input type=\"checkbox\" class=\"form-check-input\" id=\"agree\"><label class=\"form-check-label\" for=\"agree\">Keep me updated</label></div>\n<button type=\"submit\" class=\"btn btn-primary\">Send</button>\n</form>",
+        css: "",
+    },
+    Block {
+        name: "Bootstrap table",
+        category: "Bootstrap",
+        html: "<table class=\"table table-striped\">\n<thead><tr><th scope=\"col\">#</th><th scope=\"col\">Name</th><th scope=\"col\">Role</th></tr></thead>\n<tbody>\n<tr><th scope=\"row\">1</th><td>Ada</td><td>Engineer</td></tr>\n<tr><th scope=\"row\">2</th><td>Grace</td><td>Admiral</td></tr>\n<tr><th scope=\"row\">3</th><td>Linus</td><td>Maintainer</td></tr>\n</tbody>\n</table>",
+        css: "",
+    },
+    Block {
+        name: "Bootstrap footer",
+        category: "Bootstrap",
+        html: "<footer class=\"py-4 bg-dark text-white-50\">\n<div class=\"container d-flex flex-wrap justify-content-between align-items-center\">\n<p class=\"mb-0\">&copy; 2026 Your Company</p>\n<ul class=\"nav\"><li class=\"nav-item\"><a href=\"#\" class=\"nav-link px-2 text-white-50\">Privacy</a></li><li class=\"nav-item\"><a href=\"#\" class=\"nav-link px-2 text-white-50\">Terms</a></li></ul>\n</div>\n</footer>",
+        css: "",
+    },
+    // Tailwind CSS
+    Block {
+        name: "Tailwind navbar",
+        category: "Tailwind",
+        html: "<nav class=\"flex items-center justify-between px-8 py-4 bg-slate-900 text-white\">\n<a href=\"#\" class=\"text-xl font-bold\">Brand</a>\n<div class=\"flex gap-6 text-slate-300\">\n<a href=\"#\" class=\"hover:text-white\">Home</a>\n<a href=\"#\" class=\"hover:text-white\">Features</a>\n<a href=\"#\" class=\"hover:text-white\">Pricing</a>\n<a href=\"#\" class=\"hover:text-white\">Contact</a>\n</div>\n</nav>",
+        css: "",
+    },
+    Block {
+        name: "Tailwind hero",
+        category: "Tailwind",
+        html: "<section class=\"bg-gradient-to-br from-indigo-600 to-violet-600 px-8 py-24 text-center text-white\">\n<h1 class=\"mb-4 text-5xl font-extrabold tracking-tight\">Build something great</h1>\n<p class=\"mx-auto mb-8 max-w-2xl text-xl text-indigo-100\">A short sentence that explains what this page is about and why it matters.</p>\n<a href=\"#\" class=\"inline-block rounded-lg bg-white px-6 py-3 font-semibold text-indigo-700 shadow hover:bg-indigo-50\">Get started</a>\n</section>",
+        css: "",
+    },
+    Block {
+        name: "Tailwind features",
+        category: "Tailwind",
+        html: "<section class=\"mx-auto grid max-w-6xl gap-6 px-8 py-16 md:grid-cols-3\">\n<div class=\"rounded-xl border border-slate-200 bg-white p-6 shadow-sm\"><h3 class=\"mb-2 text-lg font-semibold\">Fast</h3><p class=\"text-slate-600\">Everything is designed to load quickly and feel responsive.</p></div>\n<div class=\"rounded-xl border border-slate-200 bg-white p-6 shadow-sm\"><h3 class=\"mb-2 text-lg font-semibold\">Flexible</h3><p class=\"text-slate-600\">Rearrange, restyle and extend each part as you like.</p></div>\n<div class=\"rounded-xl border border-slate-200 bg-white p-6 shadow-sm\"><h3 class=\"mb-2 text-lg font-semibold\">Friendly</h3><p class=\"text-slate-600\">Clear structure that is easy to read and maintain.</p></div>\n</section>",
+        css: "",
+    },
+    Block {
+        name: "Tailwind card",
+        category: "Tailwind",
+        html: "<div class=\"max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-md\">\n<h3 class=\"mb-2 text-lg font-semibold text-slate-900\">Card title</h3>\n<p class=\"mb-4 text-slate-600\">Some supporting text for this card.</p>\n<a href=\"#\" class=\"font-medium text-indigo-600 hover:underline\">Read more →</a>\n</div>",
+        css: "",
+    },
+    Block {
+        name: "Tailwind button",
+        category: "Tailwind",
+        html: "<a href=\"#\" class=\"inline-block rounded-lg bg-indigo-600 px-5 py-2.5 font-semibold text-white shadow hover:bg-indigo-500\">Button</a>",
+        css: "",
+    },
+    Block {
+        name: "Tailwind alert",
+        category: "Tailwind",
+        html: "<div class=\"rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-amber-800\" role=\"alert\"><strong class=\"font-semibold\">Heads up!</strong> Something needs your attention.</div>",
+        css: "",
+    },
+    Block {
+        name: "Tailwind form",
+        category: "Tailwind",
+        html: "<form class=\"mx-auto flex max-w-md flex-col gap-4 p-6\">\n<label class=\"flex flex-col gap-1 text-sm font-medium text-slate-700\">Email<input type=\"email\" class=\"rounded-md border border-slate-300 px-3 py-2\" placeholder=\"you@example.com\"></label>\n<label class=\"flex flex-col gap-1 text-sm font-medium text-slate-700\">Message<textarea class=\"rounded-md border border-slate-300 px-3 py-2\" rows=\"3\"></textarea></label>\n<button type=\"submit\" class=\"rounded-lg bg-indigo-600 px-5 py-2.5 font-semibold text-white hover:bg-indigo-500\">Send</button>\n</form>",
+        css: "",
+    },
+    Block {
+        name: "Tailwind footer",
+        category: "Tailwind",
+        html: "<footer class=\"bg-slate-900 px-8 py-8 text-center text-sm text-slate-400\">\n<p>&copy; 2026 Your Company. All rights reserved.</p>\n</footer>",
+        css: "",
     },
 ];
 
@@ -405,6 +527,93 @@ pub const TEMPLATES: &[Template] = &[
     <div class="project"><div class="thumb"></div><h3>Recipe box</h3><p>Save and share family recipes.</p></div>
     <div class="project"><div class="thumb"></div><h3>Trail map</h3><p>Offline maps for weekend hikes.</p></div>
   </section>
+</body>
+</html>
+"##,
+    },
+    Template {
+        name: "Bootstrap starter",
+        description: "Bootstrap 5 from the CDN: navbar, hero, cards and footer.",
+        html: r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bootstrap page</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/css/bootstrap.min.css">
+  <style>
+  </style>
+</head>
+<body>
+  <nav class="navbar navbar-expand-lg bg-body-tertiary">
+    <div class="container">
+      <a class="navbar-brand" href="#">Brand</a>
+      <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav"><span class="navbar-toggler-icon"></span></button>
+      <div class="collapse navbar-collapse" id="mainNav">
+        <ul class="navbar-nav ms-auto">
+          <li class="nav-item"><a class="nav-link active" href="#">Home</a></li>
+          <li class="nav-item"><a class="nav-link" href="#">Features</a></li>
+          <li class="nav-item"><a class="nav-link" href="#">Contact</a></li>
+        </ul>
+      </div>
+    </div>
+  </nav>
+  <section class="py-5 text-center">
+    <div class="container py-5">
+      <h1 class="display-4 fw-bold">Build something great</h1>
+      <p class="lead mb-4">A short sentence that explains what this page is about and why it matters.</p>
+      <a href="#" class="btn btn-primary btn-lg me-2">Get started</a>
+      <a href="#" class="btn btn-outline-secondary btn-lg">Learn more</a>
+    </div>
+  </section>
+  <div class="container pb-5">
+    <div class="row row-cols-1 row-cols-md-3 g-4">
+      <div class="col"><div class="card h-100"><div class="card-body"><h5 class="card-title">Fast</h5><p class="card-text">Everything is designed to load quickly and feel responsive.</p></div></div></div>
+      <div class="col"><div class="card h-100"><div class="card-body"><h5 class="card-title">Flexible</h5><p class="card-text">Rearrange, restyle and extend each part as you like.</p></div></div></div>
+      <div class="col"><div class="card h-100"><div class="card-body"><h5 class="card-title">Friendly</h5><p class="card-text">Clear structure that is easy to read and maintain.</p></div></div></div>
+    </div>
+  </div>
+  <footer class="py-4 bg-dark text-white-50">
+    <div class="container"><p class="mb-0">&copy; 2026 Your Company</p></div>
+  </footer>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.9/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
+"##,
+    },
+    Template {
+        name: "Tailwind starter",
+        description: "Tailwind CSS (Play CDN): navbar, gradient hero, feature grid and footer.",
+        html: r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tailwind page</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+<body class="bg-slate-50 font-sans text-slate-900">
+  <nav class="flex items-center justify-between px-8 py-4 bg-slate-900 text-white">
+    <a href="#" class="text-xl font-bold">Brand</a>
+    <div class="flex gap-6 text-slate-300">
+      <a href="#" class="hover:text-white">Home</a>
+      <a href="#" class="hover:text-white">Features</a>
+      <a href="#" class="hover:text-white">Contact</a>
+    </div>
+  </nav>
+  <section class="bg-gradient-to-br from-indigo-600 to-violet-600 px-8 py-24 text-center text-white">
+    <h1 class="mb-4 text-5xl font-extrabold tracking-tight">Build something great</h1>
+    <p class="mx-auto mb-8 max-w-2xl text-xl text-indigo-100">A short sentence that explains what this page is about and why it matters.</p>
+    <a href="#" class="inline-block rounded-lg bg-white px-6 py-3 font-semibold text-indigo-700 shadow hover:bg-indigo-50">Get started</a>
+  </section>
+  <section class="mx-auto grid max-w-6xl gap-6 px-8 py-16 md:grid-cols-3">
+    <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"><h3 class="mb-2 text-lg font-semibold">Fast</h3><p class="text-slate-600">Everything is designed to load quickly and feel responsive.</p></div>
+    <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"><h3 class="mb-2 text-lg font-semibold">Flexible</h3><p class="text-slate-600">Rearrange, restyle and extend each part as you like.</p></div>
+    <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm"><h3 class="mb-2 text-lg font-semibold">Friendly</h3><p class="text-slate-600">Clear structure that is easy to read and maintain.</p></div>
+  </section>
+  <footer class="bg-slate-900 px-8 py-8 text-center text-sm text-slate-400">
+    <p>&copy; 2026 Your Company. All rights reserved.</p>
+  </footer>
 </body>
 </html>
 "##,

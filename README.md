@@ -3,7 +3,9 @@
 WebCraft is a visual HTML & CSS editor written entirely in Rust (egui/eframe). Start it like any
 other app, pick a template or open a page or site folder, click elements on the canvas or in the
 DOM tree and edit structure, content and CSS visually, with a live preview in your browser.
-Optionally, AI assistants can work on your pages over **MCP**, and **Nietje** keeps you company.
+Works with **Bootstrap 5** and **Tailwind CSS**. Optionally an **AI assistant** works side by
+side with you (bring your own model: Claude, ChatGPT, Gemini, … or a local LLM), AI tools can
+connect over **MCP**, and **Nietje** keeps you company.
 
 **Install:** see [INSTALL.md](INSTALL.md). In short: `./install.sh` on macOS/Linux,
 `install.ps1` on Windows. Both give you a WebCraft app in your app menu.
@@ -32,8 +34,49 @@ Optionally, AI assistants can work on your pages over **MCP**, and **Nietje** ke
 - **Live preview** through a built-in web server: reloads automatically, and clicking in the
   browser selects the element in WebCraft.
 - Multiple pages in tabs, undo/redo, project panel.
+- **Bootstrap & Tailwind**: see below.
+- **AI assistant** (optional, bring your own model), see below.
 - **MCP server** (optional) for AI assistants, see below.
 - **Nietje** (optional), see below.
+
+## Bootstrap and Tailwind CSS
+
+Start from the **Bootstrap starter** or **Tailwind starter** template, insert a block from the
+*Bootstrap* or *Tailwind* library categories (the framework is linked into the page
+automatically), or use **Tools → Frameworks** / **CSS rules → + Framework** on any page. Pages
+stay standard HTML that links the framework from the jsDelivr CDN, so they work anywhere.
+
+- **Bootstrap 5.3** CSS is bundled in WebCraft, so the canvas renders Bootstrap pages exactly
+  offline. The Bootstrap stylesheet shows up read-only in the CSS panel; override it with your
+  own rules.
+- **Tailwind CSS**: WebCraft generates the utilities your page uses (spacing, sizing, flex, grid,
+  colours with `/opacity`, gradients, typography, borders, radius, shadows, rings, arbitrary
+  values like `w-[37rem]`, variants such as `md:`, `lg:`, `hover:`, `dark:`, `!`) and shows them as
+  a read-only *Tailwind (generated)* stylesheet. The class field in the Element panel
+  autocompletes Tailwind classes. The page itself uses the Tailwind Play CDN script.
+
+Framework JavaScript (dropdowns, modals, …) doesn't run on the canvas; check it in the live
+preview.
+
+## AI assistant (optional, bring your own model)
+
+Turn it on with **Tools → AI assistant** (or on the start screen) and pick a provider in
+**AI settings**. A chat panel opens next to the canvas; describe a change and the assistant edits
+the open page with the same tools the MCP server offers. Every change is a normal undo step.
+
+| Provider | What you need |
+|---|---|
+| Claude (Anthropic) | an API key from console.anthropic.com (or `ANTHROPIC_API_KEY`); default model `claude-opus-5-5`, effort setting, server-side model fallbacks on |
+| ChatGPT (OpenAI) | an API key (or `OPENAI_API_KEY`) |
+| Gemini, Mistral, OpenRouter | an API key (or `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY`) |
+| Ollama, LM Studio, llama.cpp server | the app running locally – nothing leaves your computer |
+| Other OpenAI-compatible | a base URL (key optional) |
+
+**Fetch** lists the provider's models and tests the connection. With *vision* on, the model can
+take screenshots of the canvas to check its work (needs a multimodal model). Local models should
+support tool calling (e.g. Qwen 3, Llama 3.1+, Mistral Small). Keys are kept in memory unless you
+tick *Remember API keys*, which stores them in `ai-keys.json` in WebCraft's data folder (readable
+only by your user). WebCraft never sends anything until you send a message.
 
 ## MCP: let AI assistants edit your pages
 
@@ -138,6 +181,8 @@ crates/
     style.rs       cascade and computed styles (var(), calc(), shorthands, …)
     page.rs        page + external stylesheets, undo/redo, insert/place
     library.rs     building blocks and templates
+    frameworks.rs  Bootstrap (bundled CSS) and Tailwind integration
+    tailwind.rs    Tailwind utility generator and class suggestions
   webcraft/        the desktop app (egui/eframe)
     welcome.rs     start screen
     layout.rs      layout engine → paint items and hit boxes
@@ -145,10 +190,12 @@ crates/
     preview.rs     live-preview web server
     mcp.rs         MCP endpoint (HTTP) and stdio bridge
     mcp_tools.rs   the MCP tools, run on the UI thread
+    ai.rs          the AI assistant panel (Anthropic and OpenAI-compatible APIs)
     nietje.rs      Nietje
     icon.rs        the app icon, drawn in code
     app.rs, ui_*.rs  panels and interaction
 assets/fonts/      Liberation fonts (SIL Open Font License)
+assets/frameworks/ Bootstrap CSS (MIT)
 examples/demo-site sample project
 install.sh, install.ps1  installers
 ```
@@ -156,10 +203,14 @@ install.sh, install.ps1  installers
 ## Limitations
 
 The layout engine approximates a browser: no `z-index`, no SVG rendering, no transforms or
-animations, remote (http) images are shown as placeholders. Use the live preview for an exact
+animations, remote (http) images are shown as placeholders, and JavaScript doesn't run. Tailwind
+utilities are generated by WebCraft (the common v3/v4 utility set with the classic colour
+palette), so colours can differ slightly from Tailwind 4's. Use the live preview for an exact
 rendering.
 
 ## Licences
 
 WebCraft is MIT licensed. The bundled Liberation fonts are under the SIL Open Font License 1.1
-(see `assets/fonts/LICENSE-Liberation.txt`).
+(see `assets/fonts/LICENSE-Liberation.txt`). Bootstrap's CSS (MIT, `assets/frameworks/`) is
+bundled; Tailwind's colour palette and class names come from Tailwind CSS (MIT, see
+`assets/frameworks/LICENSE-tailwindcss.txt`).

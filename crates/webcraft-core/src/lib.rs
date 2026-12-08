@@ -6,13 +6,17 @@
 //! * [`style`]: the cascade, computing a style per element
 //! * [`page`]: a page being edited, with undo/redo and stylesheet sources
 //! * [`library`]: insertable building blocks and page templates
+//! * [`frameworks`], [`tailwind`]: Bootstrap and Tailwind support
 
 pub mod css;
 pub mod dom;
+pub mod frameworks;
 pub mod html;
 pub mod library;
 pub mod page;
 pub mod style;
+pub mod tailwind;
+mod tailwind_colors;
 
 pub use dom::{Document, NodeId, NodeKind};
 pub use page::{InsertPosition, Page, SheetSource};

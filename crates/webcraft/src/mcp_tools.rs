@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
+use webcraft_core::frameworks::{self, Framework};
 use serde_json::{json, Map, Value};
 use webcraft_core::css;
 use webcraft_core::dom::{Document, NodeId};
@@ -16,9 +17,15 @@ use crate::mcp::{self, McpServer};
 
 /// A reply that has to wait for the next frame (screenshots).
 pub struct PendingShot {
-    pub id: Value,
-    pub reply: Sender<Option<Value>>,
+    pub reply: ShotReply,
     pub full_window: bool,
+}
+
+/// Where a finished screenshot goes: an MCP client (JSON-RPC reply) or the built-in AI panel
+/// (the bare tool result `{content, isError}`).
+pub enum ShotReply {
+    Mcp(Value, Sender<Option<Value>>),
+    Ai(Sender<Value>),
 }
 
 enum Outcome {
@@ -32,7 +39,7 @@ fn done(text: impl Into<String>) -> ToolResult {
     Ok(Outcome::Done(mcp::text_content(text)))
 }
 
-fn tools() -> Value {
+pub fn tools() -> Value {
     let target = json!({
         "id": {"type": "integer", "description": "element id from get_outline or query"},
         "selector": {"type": "string", "description": "CSS selector; the first match is used"}
@@ -114,6 +121,8 @@ fn tools() -> Value {
          "inputSchema": page_only(json!({"selector": {"type": "string"}, "media": {"type": "string"}}), &["selector"])},
         {"name": "set_stylesheet", "description": "Replace the full text of a stylesheet.",
          "inputSchema": page_only(json!({"sheet": {"type": "integer"}, "css": {"type": "string"}}), &["sheet", "css"])},
+        {"name": "add_framework", "description": "Link a CSS framework into the page: Bootstrap 5 (CSS + JS bundle from the jsDelivr CDN) or Tailwind CSS (Play CDN script; WebCraft generates the utilities for the canvas). After that, style with the framework's classes via set_attributes/insert_html.",
+         "inputSchema": page_only(json!({"framework": {"type": "string", "enum": ["bootstrap", "tailwind"]}}), &["framework"])},
         {"name": "select", "description": "Select an element in the editor so the user sees it (scrolls to it).",
          "inputSchema": with_target(json!({}), &[])},
         {"name": "set_device", "description": "Switch the canvas to a device preset or a custom width (media queries follow).",
@@ -227,14 +236,18 @@ impl WebCraftApp {
                 let ppp = ctx.pixels_per_point();
                 for p in std::mem::take(&mut self.pending_shots) {
                     let region = if p.full_window { None } else { self.canvas_rect };
-                    let reply = match screenshot_png(&img, region, ppp) {
-                        Ok(png) => mcp::result(
-                            p.id,
-                            json!({"content": [{"type": "image", "data": mcp::base64(&png), "mimeType": "image/png"}]}),
-                        ),
-                        Err(e) => mcp::result(p.id, mcp::tool_error(e)),
+                    let res = match screenshot_png(&img, region, ppp) {
+                        Ok(png) => json!({"content": [{"type": "image", "data": mcp::base64(&png), "mimeType": "image/png"}]}),
+                        Err(e) => mcp::tool_error(e),
                     };
-                    let _ = p.reply.send(Some(reply));
+                    match p.reply {
+                        ShotReply::Mcp(id, tx) => {
+                            let _ = tx.send(Some(mcp::result(id, res)));
+                        }
+                        ShotReply::Ai(tx) => {
+                            let _ = tx.send(res);
+                        }
+                    }
                 }
             } else {
                 ctx.request_repaint();
@@ -265,7 +278,7 @@ impl WebCraftApp {
                     match self.call_tool(&name, &args) {
                         Ok(Outcome::Done(v)) => mcp::result(id, v),
                         Ok(Outcome::Screenshot { full_window }) => {
-                            self.pending_shots.push(PendingShot { id, reply: call.reply, full_window });
+                            self.pending_shots.push(PendingShot { reply: ShotReply::Mcp(id, call.reply), full_window });
                             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
                             ctx.request_repaint();
                             continue;
@@ -279,6 +292,24 @@ impl WebCraftApp {
             };
             let _ = call.reply.send(Some(reply));
             self.mcp_calls += 1;
+        }
+    }
+
+    /// Runs one tool for the built-in AI panel; the result (`{content, isError}`) is sent to `reply`,
+    /// immediately or – for screenshots – after the next frame.
+    pub fn run_tool_for_ai(&mut self, ctx: &egui::Context, name: &str, args: &Value, reply: Sender<Value>) {
+        match self.call_tool(name, args) {
+            Ok(Outcome::Done(v)) => {
+                let _ = reply.send(v);
+            }
+            Ok(Outcome::Screenshot { full_window }) => {
+                self.pending_shots.push(PendingShot { reply: ShotReply::Ai(reply), full_window });
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                ctx.request_repaint();
+            }
+            Err(e) => {
+                let _ = reply.send(mcp::tool_error(e));
+            }
         }
     }
 
@@ -624,6 +655,11 @@ impl WebCraftApp {
                 }
                 let mut out = String::new();
                 for (i, (n, src)) in sheets.iter().enumerate() {
+                    if !self.ps_ref().page.is_sheet_editable(*src) {
+                        let count = self.page().sheets().get(i).map_or(0, |s| s.sheet.rules().len());
+                        out.push_str(&format!("=== sheet {i}: {n} (read-only framework CSS, {count} rules, text omitted) ===\n\n"));
+                        continue;
+                    }
                     let text = self.page().sheet_text(*src);
                     out.push_str(&format!("=== sheet {i}: {n} ===\n{text}\n\n"));
                 }
@@ -664,6 +700,9 @@ impl WebCraftApp {
                 self.page().checkpoint(&format!("AI: remove CSS {selector}"));
                 let mut removed = 0;
                 for src in sources {
+                    if !self.ps_ref().page.is_sheet_editable(src) {
+                        continue;
+                    }
                     self.page().edit_sheet(src, |s| loop {
                         let hit = s.rules().into_iter().rev().find(|(_, m, r)| r.selector == selector && m.map(str::trim) == media.as_deref()).map(|(r, _, _)| r);
                         match hit {
@@ -686,6 +725,21 @@ impl WebCraftApp {
                 self.page().set_sheet_text(src, &text);
                 self.after_mcp_edit(None);
                 done("Stylesheet replaced")
+            }
+            "add_framework" => {
+                self.mcp_page_arg(a)?;
+                let fw = match str_arg(a, "framework")? {
+                    "bootstrap" => Framework::Bootstrap,
+                    "tailwind" => Framework::Tailwind,
+                    other => return Err(format!("unknown framework '{other}'")),
+                };
+                if frameworks::uses(&self.ps_ref().page.doc, fw) {
+                    return done(format!("{} is already linked", fw.name()));
+                }
+                self.page().checkpoint(&format!("AI: add {}", fw.name()));
+                frameworks::ensure(self.page(), fw);
+                self.after_mcp_edit(None);
+                done(format!("{} added", fw.name()))
             }
             "select" => {
                 let n = self.mcp_target(a, false)?;
@@ -736,7 +790,13 @@ impl WebCraftApp {
 
     fn mcp_sheet(&mut self, a: &Value) -> Result<SheetSource, String> {
         match a.get("sheet").and_then(Value::as_u64) {
-            Some(i) => self.page().sheets().get(i as usize).map(|s| s.source).ok_or_else(|| format!("no stylesheet {i}; see get_css")),
+            Some(i) => {
+                let src = self.page().sheets().get(i as usize).map(|s| s.source).ok_or_else(|| format!("no stylesheet {i}; see get_css"))?;
+                if !self.ps_ref().page.is_sheet_editable(src) {
+                    return Err(format!("stylesheet {i} is read-only (framework CSS); write to an editable sheet instead"));
+                }
+                Ok(src)
+            }
             None => Ok(self.default_sheet()),
         }
     }

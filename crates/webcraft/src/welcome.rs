@@ -244,6 +244,18 @@ impl WebCraftApp {
                 self.show_mcp = true;
             }
             ui.add_space(20.0);
+            let mut ai = self.ai.settings.enabled;
+            if ui.checkbox(&mut ai, "AI assistant").on_hover_text("A chat panel next to the canvas. Bring your own model: Claude, ChatGPT, Gemini, … or a local model (Ollama, LM Studio, llama.cpp)").changed() {
+                self.ai.settings.enabled = ai;
+                self.ai.open = ai;
+                if ai {
+                    self.ai.show_settings = true;
+                }
+            }
+            if ui.small_button("AI settings…").clicked() {
+                self.ai.show_settings = true;
+            }
+            ui.add_space(20.0);
             if ui.checkbox(&mut self.dark, "Dark theme").changed() {
                 ui.ctx().set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
             }
