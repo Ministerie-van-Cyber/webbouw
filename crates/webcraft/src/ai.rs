@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 
 use crate::app::WebCraftApp;
 
+mod local;
+
 // ---------------------------------------------------------------------------------------------
 // Providers and settings
 
@@ -304,6 +306,7 @@ pub struct AiPanel {
     models: Option<Result<Vec<String>, String>>,
     models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     key_shown: bool,
+    local: local::LocalState,
 }
 
 impl AiPanel {
@@ -321,6 +324,7 @@ impl AiPanel {
             models: None,
             models_rx: None,
             key_shown: false,
+            local: Default::default(),
         }
     }
 
@@ -389,12 +393,17 @@ impl AiPanel {
 // HTTP
 
 fn agent() -> ureq::Agent {
+    agent_with_timeout(Some(Duration::from_secs(600)))
+}
+
+/// `None`: no overall limit (model downloads can take a long time).
+fn agent_with_timeout(timeout: Option<Duration>) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     // ring keeps the build free of C/CMake tooling (aws-lc), which matters for the installers.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(600)))
+        .timeout_global(timeout)
         .http_status_as_error(false)
         .tls_config(TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::PlatformVerifier).build())
         .build()
@@ -1090,7 +1099,7 @@ impl WebCraftApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("AI assistant settings").open(&mut open).resizable(false).default_width(460.0).show(ctx, |ui| {
+        egui::Window::new("AI assistant settings").open(&mut open).resizable(true).vscroll(true).default_width(540.0).show(ctx, |ui| {
             ui.checkbox(&mut self.ai.settings.enabled, "Enable the AI assistant panel");
             ui.label(RichText::new("Bring your own model: WebCraft talks to the provider you choose, with your key or your local model. Nothing is sent anywhere until you send a message.").small().weak());
             ui.separator();
@@ -1188,7 +1197,9 @@ impl WebCraftApp {
                     ui.label(RichText::new("Server-side model fallbacks are on for Claude Opus 5.5 and other supported models: if the model is overloaded, Anthropic answers with a fallback model instead of failing.").small().weak());
                 }
                 p if p.is_local() => {
-                    ui.label(RichText::new("Local models run on your computer; nothing leaves it. Pick a model that supports tool calling (for example Qwen 3, Llama 3.1+, Mistral Small). Vision needs a multimodal model.").small().weak());
+                    ui.label(RichText::new("Local models run on your computer; nothing leaves it.").small().weak());
+                    ui.separator();
+                    self.ai.local_models_ui(ui, ctx);
                 }
                 _ => {}
             }
@@ -1368,8 +1379,21 @@ mod tests {
         let url = format!("http://{}/v1", l.local_addr().unwrap());
         std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            let mut buf = [0u8; 65536];
-            let _ = s.read(&mut buf);
+            // Read the whole request first, or the client may see a reset.
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if line.to_lowercase().starts_with("content-length:") {
+                    len = line[15..].trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
             let body = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
             let _ = write!(s, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         });

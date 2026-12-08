@@ -72,6 +72,23 @@ the open page with the same tools the MCP server offers. Every change is a norma
 | Ollama, LM Studio, llama.cpp server | the app running locally – nothing leaves your computer |
 | Other OpenAI-compatible | a base URL (key optional) |
 
+**Local models.** Pick Ollama, LM Studio or llama.cpp and the settings show **models
+recommended for your computer**: WebCraft checks RAM, GPU/VRAM (NVIDIA, AMD, Apple Silicon) and
+ranks a curated list of models that call tools reliably and write good HTML/CSS, preferring
+models with vision. Each shows its size and whether it runs fast, ok or slowly here.
+
+| Your computer | Typical best pick |
+|---|---|
+| 8–16 GB RAM, no GPU | Qwen3-VL 8B (vision), Qwen3 8B / 4B |
+| GPU with 8–12 GB | Qwen3-VL 8B |
+| GPU with 16 GB | Mistral Small 3.2 24B / gpt-oss 20B |
+| GPU with 24 GB, Mac with 32–36 GB | Gemma 4 26B A4B (vision) or Qwen3-Coder 30B |
+| GPU with 32 GB+, Mac with 48 GB+ | Gemma 4 31B (vision); gpt-oss 120B with 80 GB+ |
+
+With Ollama, **Download** pulls the model with a progress bar and selects it. For LM Studio the
+list shows what to search for; for llama.cpp start `llama-server --jinja -c 32768 -m model.gguf`.
+Give local servers a context of 32k tokens or more (Ollama: `OLLAMA_CONTEXT_LENGTH=32768`).
+
 **Fetch** lists the provider's models and tests the connection. With *vision* on, the model can
 take screenshots of the canvas to check its work (needs a multimodal model). Local models should
 support tool calling (e.g. Qwen 3, Llama 3.1+, Mistral Small). Keys are kept in memory unless you
@@ -191,6 +208,7 @@ crates/
     mcp.rs         MCP endpoint (HTTP) and stdio bridge
     mcp_tools.rs   the MCP tools, run on the UI thread
     ai.rs          the AI assistant panel (Anthropic and OpenAI-compatible APIs)
+    ai/local.rs    hardware detection, local model recommendations, Ollama downloads
     nietje.rs      Nietje
     icon.rs        the app icon, drawn in code
     app.rs, ui_*.rs  panels and interaction
