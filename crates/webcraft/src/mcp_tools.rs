@@ -123,6 +123,12 @@ pub fn tools() -> Value {
          "inputSchema": page_only(json!({"sheet": {"type": "integer"}, "css": {"type": "string"}}), &["sheet", "css"])},
         {"name": "check_page", "description": "Check the page for problems: broken links/images, missing alt texts and form labels, heading order, duplicate ids, missing title/lang/viewport. Returns a list with element ids.",
          "inputSchema": page_only(json!({}), &[])},
+        {"name": "list_components", "description": "List the site's reusable components (shared header, footer, cards…) with their HTML. Instances carry data-wc-component=\"name\"; parts marked data-wc-editable differ per copy. Use insert_component to reuse one; after editing a copy, update_component pushes it to every page.",
+         "inputSchema": page_only(json!({}), &[])},
+        {"name": "insert_component", "description": "Insert a copy of one of the site's components (see list_components).",
+         "inputSchema": with_target(json!({"name": {"type": "string"}, "position": position}), &["name"])},
+        {"name": "update_component", "description": "Make the given component copy (or the copy containing the element) the component's definition, and update every copy on all pages of the site.",
+         "inputSchema": with_target(json!({}), &[])},
         {"name": "add_framework", "description": "Link a CSS framework into the page: Bootstrap 5 (CSS + JS bundle from the jsDelivr CDN) or Tailwind CSS (Play CDN script; WebCraft generates the utilities for the canvas). After that, style with the framework's classes via set_attributes/insert_html.",
          "inputSchema": page_only(json!({"framework": {"type": "string", "enum": ["bootstrap", "tailwind"]}}), &["framework"])},
         {"name": "select", "description": "Select an element in the editor so the user sees it (scrolls to it).",
@@ -739,6 +745,42 @@ impl WebCraftApp {
                     .map(|i| format!("{}: {}{}", i.severity.label(), i.message, i.node.map(|n| format!(" [#{}]", n.0)).unwrap_or_default()))
                     .collect();
                 done(lines.join("\n"))
+            }
+            "list_components" => {
+                self.mcp_page_arg(a)?;
+                self.refresh_components(true);
+                if self.components.list.is_empty() {
+                    return done("The site has no components yet.");
+                }
+                let text: Vec<String> = self.components.list.iter().map(|c| format!("## {}\n{}", c.name, c.html.trim())).collect();
+                done(text.join("\n\n"))
+            }
+            "insert_component" => {
+                let n = self.mcp_target(a, true)?;
+                let pos = parse_position(a)?;
+                let cname = str_arg(a, "name")?.to_string();
+                if self.component_html(&cname).is_none() {
+                    return Err(format!("unknown component '{cname}' (see list_components)"));
+                }
+                if !self.ps_ref().page.can_place(None, n, pos) {
+                    return Err("can't insert there (try another position)".into());
+                }
+                self.insert_component(&cname, Some(n), Some(pos));
+                let sel = self.selected();
+                self.after_mcp_edit(sel);
+                done(match sel {
+                    Some(s) => format!("Inserted component {cname}: {}", describe(&self.ps_ref().page.doc, s)),
+                    None => format!("Inserted component {cname}"),
+                })
+            }
+            "update_component" => {
+                let n = self.mcp_target(a, false)?;
+                if webcraft_core::components::instance_root(&self.ps_ref().page.doc, n).is_none() {
+                    return Err("that element is not part of a component".into());
+                }
+                self.update_component_from(n);
+                self.after_mcp_edit(Some(n));
+                done(self.status.as_ref().map(|(s, _)| s.clone()).unwrap_or_else(|| "Updated".into()))
             }
             "add_framework" => {
                 self.mcp_page_arg(a)?;

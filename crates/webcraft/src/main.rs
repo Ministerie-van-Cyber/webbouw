@@ -6,6 +6,7 @@
 
 mod ai;
 mod app;
+mod components_ui;
 mod highlight;
 mod icon;
 mod images;

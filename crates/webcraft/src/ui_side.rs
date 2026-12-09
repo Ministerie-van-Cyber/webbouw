@@ -4,7 +4,7 @@ use egui::{vec2, Color32, RichText, Sense, Ui};
 use webcraft_core::library::{BLOCKS, CATEGORIES};
 use webcraft_core::page::SheetSource;
 
-use crate::app::{CodeTab, DragPayload, InsertMode, NewPageDialog, WebCraftApp};
+use crate::app::{CodeTab, DragPayload, InsertMode, WebCraftApp};
 
 impl WebCraftApp {
     pub fn library_ui(&mut self, ui: &mut Ui) {
@@ -34,6 +34,17 @@ impl WebCraftApp {
         let mut insert = None;
         let mut insert_mine = None;
         let mut delete_mine = None;
+        let mut insert_comp = None;
+        let mut manage_comps = false;
+        self.refresh_components(false);
+        let comps: Vec<(usize, String, String)> = self
+            .components
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| filter.is_empty() || c.name.to_lowercase().contains(&filter))
+            .map(|(i, c)| (i, c.name.clone(), c.html.clone()))
+            .collect();
         egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, false]).show(ui, |ui| {
             let mine: Vec<(usize, String, String)> = self
                 .tools
@@ -43,6 +54,29 @@ impl WebCraftApp {
                 .filter(|(_, b)| filter.is_empty() || b.name.to_lowercase().contains(&filter))
                 .map(|(i, b)| (i, b.name.clone(), b.html.clone()))
                 .collect();
+            if !comps.is_empty() {
+                egui::CollapsingHeader::new(RichText::new("Components").strong().color(crate::components_ui::COMPONENT_COLOR)).default_open(true).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, name, html) in comps {
+                            let resp = ui.add(egui::Button::new(format!("♦ {name}")).sense(Sense::click_and_drag())).on_hover_ui(|ui| {
+                                ui.label(RichText::new(html.chars().take(400).collect::<String>()).monospace().small());
+                            });
+                            if resp.clicked() {
+                                insert_comp = Some(name.clone());
+                            }
+                            if resp.drag_started() {
+                                egui::DragAndDrop::set_payload(ui.ctx(), DragPayload::Component(i));
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Manage components…").clicked() {
+                                    manage_comps = true;
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                    });
+                });
+            }
             if !mine.is_empty() {
                 egui::CollapsingHeader::new(RichText::new("My blocks").strong()).default_open(true).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -108,6 +142,12 @@ impl WebCraftApp {
         if let Some(i) = delete_mine {
             self.delete_my_block(i);
         }
+        if let Some(n) = insert_comp {
+            self.insert_component(&n, None, None);
+        }
+        if manage_comps {
+            self.open_components_window();
+        }
     }
 
     pub fn project_ui(&mut self, ui: &mut Ui) {
@@ -134,7 +174,7 @@ impl WebCraftApp {
                 self.refresh_project();
             }
             if ui.small_button("+ Page").clicked() {
-                self.new_page = Some(NewPageDialog { template: 0, file_name: "page.html".into() });
+                self.open_new_page_dialog(None);
             }
             if ui.small_button("Close").clicked() {
                 self.project_root = None;

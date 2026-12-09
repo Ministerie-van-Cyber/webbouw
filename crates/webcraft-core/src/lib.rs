@@ -9,6 +9,7 @@
 //! * [`frameworks`], [`tailwind`]: Bootstrap and Tailwind support
 
 pub mod check;
+pub mod components;
 pub mod css;
 pub mod dom;
 pub mod frameworks;

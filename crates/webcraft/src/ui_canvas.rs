@@ -157,6 +157,25 @@ impl WebCraftApp {
                 }
             }
 
+            // Components and editable areas.
+            {
+                let doc = &self.ps_ref().page.doc;
+                for b in &layout.boxes {
+                    if b.inline {
+                        continue;
+                    }
+                    let Some(el) = doc.element(b.node) else { continue };
+                    let color = if el.attr(webcraft_core::components::COMPONENT_ATTR).is_some() {
+                        crate::components_ui::COMPONENT_COLOR
+                    } else if el.attr(webcraft_core::components::EDITABLE_ATTR).is_some() {
+                        crate::components_ui::EDITABLE_COLOR
+                    } else {
+                        continue;
+                    };
+                    page_painter.rect_stroke(to_screen(b.rect), 0.0, Stroke::new(1.0_f32, color.gamma_multiply(0.7)), StrokeKind::Inside);
+                }
+            }
+
             // Hover.
             let pointer = ctx.pointer_hover_pos().filter(|p| rect.contains(*p) && ui.clip_rect().contains(*p));
             let hovered = pointer.and_then(|p| layout.hit(to_page(p))).map(|h| h.node);
@@ -281,7 +300,8 @@ impl WebCraftApp {
                     ui.separator();
                 }
                 let extras = self.menu_extras();
-                if let Some(cmd) = crate::ui_tree::element_commands(ui, node.is_some(), &extras) {
+                let comp = node.map(|n| crate::ui_tree::CompInfo::of(&self.ps_ref().page.doc, n)).unwrap_or_default();
+                if let Some(cmd) = crate::ui_tree::element_commands(ui, node.is_some(), &extras, &comp) {
                     if let Some(n) = node {
                         self.apply_command(cmd, n);
                     }

@@ -76,6 +76,7 @@ impl WebCraftApp {
             });
         });
         ui.separator();
+        self.component_bar(ui, id);
 
         egui::Grid::new("el_basics").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label("Tag");

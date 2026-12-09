@@ -28,6 +28,8 @@ pub enum DragPayload {
     Block(usize),
     /// One of the user's saved blocks.
     MyBlock(usize),
+    /// One of the site's components (index into the component list).
+    Component(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -152,6 +154,8 @@ impl PageState {
 pub struct NewPageDialog {
     pub template: usize,
     pub file_name: String,
+    /// Make the page from this master page instead of a template.
+    pub master: Option<PathBuf>,
 }
 
 pub struct NewProjectDialog {
@@ -230,6 +234,7 @@ pub struct WebCraftApp {
     pub pending_shots: Vec<PendingShot>,
     pub ai: crate::ai::AiPanel,
     pub tools: crate::tools::ToolsState,
+    pub components: crate::components_ui::ComponentsState,
     /// The visible part of the page on the canvas (screen points), for screenshots.
     pub canvas_rect: Option<egui::Rect>,
     pub nietje: Nietje,
@@ -291,6 +296,7 @@ impl WebCraftApp {
             pending_shots: Vec::new(),
             ai: crate::ai::AiPanel::new(ai_settings),
             tools: Default::default(),
+            components: Default::default(),
             canvas_rect: None,
             nietje: Nietje::new(nietje_mode),
             last_title: String::new(),
@@ -469,6 +475,7 @@ impl WebCraftApp {
                 let n = written.len();
                 self.set_status(format!("Saved {n} file{}", if n == 1 { "" } else { "s" }));
                 self.refresh_project_if_needed();
+                self.after_save_master_check();
                 true
             }
             Err(e) => {
@@ -519,6 +526,11 @@ impl WebCraftApp {
             files.sort();
             self.project_files = files;
         }
+    }
+
+    pub fn open_new_page_dialog(&mut self, master: Option<PathBuf>) {
+        self.scan_masters();
+        self.new_page = Some(NewPageDialog { template: 0, file_name: "page.html".into(), master });
     }
 
     pub fn create_page(&mut self, template: usize, file_name: &str) {
@@ -864,6 +876,11 @@ impl WebCraftApp {
             DragPayload::Node(n) => self.move_node(n, target, pos),
             DragPayload::Block(i) => self.insert_block(i, Some(target), Some(pos)),
             DragPayload::MyBlock(i) => self.insert_my_block(i, Some(target), Some(pos)),
+            DragPayload::Component(i) => {
+                if let Some(name) = self.components.list.get(i).map(|c| c.name.clone()) {
+                    self.insert_component(&name, Some(target), Some(pos));
+                }
+            }
         }
     }
 
@@ -1056,7 +1073,7 @@ impl WebCraftApp {
             self.dialog_open_file();
         }
         if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::N))) {
-            self.new_page = Some(NewPageDialog { template: 0, file_name: "page.html".into() });
+            self.open_new_page_dialog(None);
         }
         if self.pages.is_empty() {
             return;
@@ -1183,7 +1200,7 @@ impl WebCraftApp {
         egui::menu::bar(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if ui.add(crate::app::mbtn("New page…\tCtrl+N")).clicked() {
-                    self.new_page = Some(NewPageDialog { template: 0, file_name: "page.html".into() });
+                    self.open_new_page_dialog(None);
                     ui.close_menu();
                 }
                 if ui.add(crate::app::mbtn("Open page…\tCtrl+O")).clicked() {
@@ -1262,7 +1279,8 @@ impl WebCraftApp {
                 ui.separator();
                 let sel = self.selected();
                 let extras = self.menu_extras();
-                if let Some(cmd) = crate::ui_tree::element_commands(ui, sel.is_some(), &extras) {
+                let comp = sel.map(|n| crate::ui_tree::CompInfo::of(&self.ps_ref().page.doc, n)).unwrap_or_default();
+                if let Some(cmd) = crate::ui_tree::element_commands(ui, sel.is_some(), &extras, &comp) {
                     if let Some(id) = sel {
                         self.apply_command(cmd, id);
                     }
@@ -1312,6 +1330,10 @@ impl WebCraftApp {
                 }
                 if ui.add_enabled(has_page, crate::app::mbtn("Find & replace…\tCtrl+F")).clicked() {
                     self.open_find();
+                    ui.close_menu();
+                }
+                if ui.add_enabled(has_page, egui::Button::new("Components & master pages…")).clicked() {
+                    self.open_components_window();
                     ui.close_menu();
                 }
                 ui.separator();
@@ -1372,7 +1394,7 @@ impl WebCraftApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui.button("New").on_hover_text("New page (Ctrl+N)").clicked() {
-                self.new_page = Some(NewPageDialog { template: 0, file_name: "page.html".into() });
+                self.open_new_page_dialog(None);
             }
             if ui.button("Open").on_hover_text("Open page (Ctrl+O)").clicked() {
                 self.dialog_open_file();
@@ -1495,6 +1517,8 @@ impl WebCraftApp {
         self.find_window(ctx);
         self.check_window(ctx);
         self.save_block_dialog(ctx);
+        self.create_component_dialog(ctx);
+        self.components_window(ctx);
         self.project_dialog(ctx);
         self.mcp_window(ctx);
         // New page.
@@ -1504,15 +1528,29 @@ impl WebCraftApp {
             egui::Window::new("New page").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
                 ui.label("Start from a template:");
                 for (i, t) in TEMPLATES.iter().enumerate() {
-                    ui.radio_value(&mut d.template, i, RichText::new(t.name).strong());
+                    if ui.radio(d.master.is_none() && d.template == i, RichText::new(t.name).strong()).clicked() {
+                        d.template = i;
+                        d.master = None;
+                    }
                     ui.label(RichText::new(t.description).small().weak());
+                }
+                if !self.components.masters.is_empty() {
+                    ui.separator();
+                    ui.label("Or from a master page (shares its layout, updates with it):");
+                    let site = self.site_root();
+                    for m in &self.components.masters {
+                        let rel = site.as_ref().and_then(|s| m.strip_prefix(s).ok()).unwrap_or(m).display().to_string();
+                        if ui.radio(d.master.as_ref() == Some(m), RichText::new(rel).strong()).clicked() {
+                            d.master = Some(m.clone());
+                        }
+                    }
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("File name");
                     ui.text_edit_singleline(&mut d.file_name);
                 });
-                if self.project_root.is_none() {
+                if self.project_root.is_none() && d.master.is_none() {
                     ui.label(RichText::new("No folder open: the page stays unsaved until you use Save as.").small().weak());
                 }
                 if ui.button("Create").clicked() {
@@ -1521,7 +1559,10 @@ impl WebCraftApp {
             });
             if create {
                 let (t, n) = (d.template, d.file_name.clone());
-                self.create_page(t, &n);
+                match d.master.clone() {
+                    Some(m) => self.create_page_from_master(&m, &n),
+                    None => self.create_page(t, &n),
+                }
             } else if open {
                 self.new_page = Some(d);
             }
@@ -1896,6 +1937,7 @@ impl eframe::App for WebCraftApp {
                     return;
                 }
                 self.disk_conflict_banner(ui);
+                self.master_banner(ui);
                 self.canvas_ui(ui);
             })
             .response

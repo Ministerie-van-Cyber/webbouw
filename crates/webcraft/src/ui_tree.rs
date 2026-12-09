@@ -5,6 +5,7 @@ use webcraft_core::dom::{Document, NodeId, NodeKind};
 use webcraft_core::page::InsertPosition;
 
 use crate::app::{DragPayload, WebCraftApp};
+pub use crate::components_ui::CompInfo;
 use crate::ui_canvas::ACCENT;
 
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +27,11 @@ pub enum ElementCommand {
     AskAi(usize),
     /// Open the AI panel to ask about the element.
     AskAiCustom,
+    MakeComponent,
+    UpdateComponent,
+    RevertComponent,
+    DetachComponent,
+    ToggleEditable,
 }
 
 /// Extra, state-dependent entries for the element menu.
@@ -37,7 +43,7 @@ pub struct MenuExtras {
 }
 
 /// Shows element commands in a menu; returns the chosen one.
-pub fn element_commands(ui: &mut Ui, enabled: bool, extras: &MenuExtras) -> Option<ElementCommand> {
+pub fn element_commands(ui: &mut Ui, enabled: bool, extras: &MenuExtras, comp: &CompInfo) -> Option<ElementCommand> {
     use ElementCommand::*;
     let mut out = None;
     ui.add_enabled_ui(enabled, |ui| {
@@ -82,6 +88,30 @@ pub fn element_commands(ui: &mut Ui, enabled: bool, extras: &MenuExtras) -> Opti
             out = Some(SaveAsBlock);
             ui.close_menu();
         }
+        ui.menu_button("♦ Component", |ui| {
+            let mut item = |ui: &mut Ui, label: &str, hint: &str, cmd: ElementCommand| {
+                if ui.button(label).on_hover_text(hint).clicked() {
+                    out = Some(cmd);
+                    ui.close_menu();
+                }
+            };
+            match &comp.instance {
+                Some(name) => {
+                    item(ui, &format!("Update all “{name}” copies from this one"), "Make this copy the component and update every page", UpdateComponent);
+                    item(ui, "Revert this copy", "Throw away changes to this copy (editable areas are kept)", RevertComponent);
+                    item(ui, "Detach from component", "Keep this copy as plain HTML", DetachComponent);
+                }
+                None => item(ui, "Create component…", "Reuse this element on many pages and edit all copies at once", MakeComponent),
+            }
+            if comp.can_mark {
+                ui.separator();
+                if comp.editable {
+                    item(ui, "Remove editable area", "Content here follows the component or master page again", ToggleEditable);
+                } else {
+                    item(ui, "Make editable area", "In a component: each copy keeps its own content here.\nOn a page: the page becomes a master page; pages made from it fill this area themselves.", ToggleEditable);
+                }
+            }
+        });
         if extras.ai_enabled {
             ui.menu_button("✨ Ask AI", |ui| {
                 for (i, name) in extras.ai_prompts.iter().enumerate() {
@@ -152,6 +182,11 @@ impl WebCraftApp {
                 self.select(Some(id));
                 self.ai.focus_input();
             }
+            MakeComponent => self.start_create_component(id),
+            UpdateComponent => self.update_component_from(id),
+            RevertComponent => self.revert_instance(id),
+            DetachComponent => self.detach_instance(id),
+            ToggleEditable => self.toggle_editable(id),
         }
     }
 
@@ -255,6 +290,12 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
     let id_color = if visuals.dark_mode { Color32::from_rgb(255, 190, 120) } else { Color32::from_rgb(170, 90, 0) };
     let cls_color = if visuals.dark_mode { Color32::from_rgb(160, 220, 160) } else { Color32::from_rgb(30, 120, 40) };
     let font = FontId::proportional(13.0);
+    if el.attr(webcraft_core::components::COMPONENT_ATTR).is_some() {
+        job.append("♦ ", 0.0, egui::TextFormat::simple(font.clone(), crate::components_ui::COMPONENT_COLOR));
+    }
+    if el.attr(webcraft_core::components::EDITABLE_ATTR).is_some() {
+        job.append("✏ ", 0.0, egui::TextFormat::simple(font.clone(), crate::components_ui::EDITABLE_COLOR));
+    }
     job.append(&el.tag, 0.0, egui::TextFormat::simple(font.clone(), tag_color));
     if let Some(i) = el.id() {
         job.append(&format!("#{i}"), 0.0, egui::TextFormat::simple(font.clone(), id_color));
@@ -277,7 +318,7 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
         actions.hover = Some(id);
     }
     if resp.clicked() {
-        let on_toggle = resp.interact_pointer_pos().map_or(false, |p| toggle_rect.contains(p));
+        let on_toggle = resp.interact_pointer_pos().is_some_and(|p| toggle_rect.contains(p));
         if on_toggle && has_kids {
             actions.toggle = Some(id);
         } else {
@@ -293,7 +334,8 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
     resp.context_menu(|ui| {
         ui.label(RichText::new(doc.label(id)).strong());
         ui.separator();
-        if let Some(cmd) = element_commands(ui, true, cx.extras) {
+        let comp = CompInfo::of(doc, id);
+        if let Some(cmd) = element_commands(ui, true, cx.extras, &comp) {
             actions.command = Some((cmd, id));
         }
     });
@@ -317,7 +359,7 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
             };
             let valid = match *payload {
                 DragPayload::Node(n) => !doc.is_ancestor_of(n, id),
-                DragPayload::Block(_) | DragPayload::MyBlock(_) => true,
+                DragPayload::Block(_) | DragPayload::MyBlock(_) | DragPayload::Component(_) => true,
             };
             if valid {
                 let stroke = Stroke::new(2.0_f32, Color32::from_rgb(255, 140, 0));
