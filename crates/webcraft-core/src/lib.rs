@@ -18,7 +18,7 @@ pub mod library;
 pub mod page;
 pub mod style;
 pub mod tailwind;
-mod tailwind_colors;
+pub mod tailwind_colors;
 
 pub use dom::{Document, NodeId, NodeKind};
 pub use page::{InsertPosition, Page, SheetSource};

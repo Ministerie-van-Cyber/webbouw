@@ -203,6 +203,8 @@ impl WebCraftApp {
             }
         }
 
+        self.framework_controls(ui, id);
+
         // Element specific helpers.
         match el.tag.as_str() {
             "img" => {

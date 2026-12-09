@@ -227,6 +227,10 @@ pub struct WebCraftApp {
     pub recent: Vec<String>,
     pub inline_edit: Option<InlineEdit>,
     pub show_outlines: bool,
+    /// Grid tracks, Bootstrap columns and flex items of the selection on the canvas.
+    pub show_guides: bool,
+    /// Breakpoint the framework controls edit ("" = all widths).
+    pub fw_breakpoint: String,
     pub confirm_quit: bool,
     pub confirm_close: Option<usize>,
     pub allow_quit: bool,
@@ -292,6 +296,8 @@ impl WebCraftApp {
             recent,
             inline_edit: None,
             show_outlines: false,
+            show_guides: true,
+            fw_breakpoint: String::new(),
             confirm_quit: false,
             confirm_close: None,
             allow_quit: false,
@@ -1322,6 +1328,7 @@ impl WebCraftApp {
                 ui.separator();
                 ui.checkbox(&mut self.show_code, "Code editor");
                 ui.checkbox(&mut self.show_outlines, "Element outlines");
+                ui.checkbox(&mut self.show_guides, "Layout guides (grid, columns, flex)");
                 if ui.checkbox(&mut self.dark, "Dark theme").changed() {
                     ui.ctx().set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
                 }

@@ -86,7 +86,16 @@ impl WebCraftApp {
                 return b.clone();
             }
         }
-        let b = webcraft_core::css::breakpoints(self.page().sheets().iter().map(|s| &s.sheet));
+        let mut b = webcraft_core::css::breakpoints(self.page().sheets().iter().map(|s| &s.sheet));
+        if webcraft_core::tailwind::uses_tailwind(&self.ps_ref().page.doc) {
+            // Tailwind's sm/md/lg/xl/2xl, also before any responsive class is used.
+            for px in [640.0, 768.0, 1024.0, 1280.0, 1536.0] {
+                if !b.iter().any(|x| x.px == px && x.min) {
+                    b.push(webcraft_core::css::Breakpoint { px, min: true, rules: 0 });
+                }
+            }
+            b.sort_by(|x, y| x.px.total_cmp(&y.px));
+        }
         self.breakpoints = Some((rev, self.active, b.clone()));
         b
     }
@@ -414,6 +423,13 @@ impl WebCraftApp {
                 }
             }
 
+            // Layout guides for the selection.
+            if self.show_guides {
+                if let Some(b) = self.selected().and_then(|s| layout.box_of(s)) {
+                    layout_guides(&page_painter, &layout, &self.ps_ref().page.doc, b, origin.to_vec2(), self.zoom);
+                }
+            }
+
             // Drag & drop.
             if let (Some(payload), Some(p)) = (dragging.as_deref().copied(), pointer) {
                 let dragged = if let DragPayload::Node(n) = payload { Some(n) } else { None };
@@ -568,6 +584,64 @@ impl WebCraftApp {
                 ed.text = ed.text.trim_end_matches('\n').to_string();
             }
             self.commit_inline_edit();
+        }
+    }
+}
+
+const GUIDE: Color32 = Color32::from_rgb(236, 72, 153);
+
+/// Grid tracks, Bootstrap's 12 columns or flex items of a selected container.
+fn layout_guides(p: &egui::Painter, layout: &Layout, doc: &webcraft_core::Document, b: &crate::layout::HitBox, offset: egui::Vec2, zoom: f32) {
+    let content = Rect::from_min_max(
+        pos2(b.rect.min.x + b.border[3] + b.padding[3], b.rect.min.y + b.border[0] + b.padding[0]),
+        pos2(b.rect.max.x - b.border[1] - b.padding[1], b.rect.max.y - b.border[2] - b.padding[2]),
+    )
+    .translate(offset);
+    let font = FontId::proportional(10.0);
+    if let Some(g) = &b.grid {
+        let (top, bottom) = match (g.rows.first(), g.rows.last()) {
+            (Some(f), Some(l)) => (f.0 + offset.y, l.0 + l.1 + offset.y),
+            _ => (content.min.y, content.max.y),
+        };
+        for (i, (x, w)) in g.cols.iter().enumerate() {
+            let r = Rect::from_min_max(pos2(x + offset.x, top), pos2(x + w + offset.x, bottom));
+            p.rect_filled(r, 0.0, GUIDE.gamma_multiply(0.08));
+            p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, GUIDE.gamma_multiply(0.7)), StrokeKind::Inside);
+            p.text(pos2(r.center().x, top + 2.0), Align2::CENTER_TOP, format!("{}", i + 1), font.clone(), GUIDE);
+        }
+        for (i, (y, h)) in g.rows.iter().enumerate() {
+            let r = Rect::from_min_max(pos2(content.min.x, y + offset.y), pos2(content.max.x, y + h + offset.y));
+            p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, GUIDE.gamma_multiply(0.45)), StrokeKind::Inside);
+            p.text(pos2(content.min.x + 2.0, r.center().y), Align2::LEFT_CENTER, format!("{}", i + 1), font.clone(), GUIDE.gamma_multiply(0.8));
+        }
+        return;
+    }
+    let is_row = doc.element(b.node).is_some_and(|e| e.has_class("row"));
+    if is_row {
+        // Bootstrap: 12 columns with a 1.5rem gutter (half on each side of a column).
+        let w = b.rect.width() / 12.0;
+        let gutter = 12.0 * zoom;
+        for i in 0..12 {
+            let x = b.rect.min.x + offset.x + w * i as f32;
+            let r = Rect::from_min_max(pos2(x + gutter, b.rect.min.y + offset.y), pos2(x + w - gutter, b.rect.max.y + offset.y));
+            if r.width() > 0.0 {
+                p.rect_filled(r, 0.0, GUIDE.gamma_multiply(0.07));
+                p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, GUIDE.gamma_multiply(0.35)), StrokeKind::Inside);
+            }
+            p.text(pos2(x + w / 2.0, b.rect.min.y + offset.y + 2.0), Align2::CENTER_TOP, format!("{}", i + 1), font.clone(), GUIDE.gamma_multiply(0.8));
+        }
+        return;
+    }
+    if b.horizontal_children && !b.inline {
+        // Flex items: dashed outlines.
+        for c in doc.children(b.node) {
+            if let Some(cb) = layout.box_of(*c) {
+                let r = cb.rect.translate(offset);
+                let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+                for w in pts.windows(2) {
+                    p.extend(egui::Shape::dashed_line(&[w[0], w[1]], Stroke::new(1.0_f32, GUIDE.gamma_multiply(0.8)), 4.0, 3.0));
+                }
+            }
         }
     }
 }

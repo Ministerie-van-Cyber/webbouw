@@ -74,6 +74,29 @@ pub struct HitBox {
     pub inline: bool,
     /// Children are laid out horizontally (flex row / inline) – used for drop indicators.
     pub horizontal_children: bool,
+    /// Column and row tracks of a CSS grid container, for the grid overlay.
+    pub grid: Option<GridLines>,
+}
+
+/// Tracks of a laid out grid: (start, size) pairs in page coordinates.
+#[derive(Clone, Debug, Default)]
+pub struct GridLines {
+    pub cols: Vec<(f32, f32)>,
+    pub rows: Vec<(f32, f32)>,
+}
+
+impl HitBox {
+    fn translate(&mut self, d: Vec2) {
+        self.rect = self.rect.translate(d);
+        if let Some(g) = &mut self.grid {
+            for c in &mut g.cols {
+                c.0 += d.x;
+            }
+            for r in &mut g.rows {
+                r.0 += d.y;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -266,7 +289,7 @@ impl<'a> Engine<'a> {
             it.translate(d);
         }
         for b in &mut self.out.boxes[m.boxes..] {
-            b.rect = b.rect.translate(d);
+            b.translate(d);
         }
     }
 
@@ -283,7 +306,7 @@ impl<'a> Engine<'a> {
             it.translate(d);
         }
         for bx in &mut self.out.boxes[a.boxes..b.boxes] {
-            bx.rect = bx.rect.translate(d);
+            bx.translate(d);
         }
     }
 
@@ -416,6 +439,7 @@ impl<'a> Engine<'a> {
             depth: self.depth(id),
             inline: false,
             horizontal_children: (s.display.is_flex() && s.flex_direction.is_row()) || s.display.is_grid(),
+            grid: None,
         });
 
         let inner_cb_h = specified_h;
@@ -1140,6 +1164,7 @@ impl<'a> Engine<'a> {
         let mut col = 0;
         let mut row: Vec<(NodeId, Span, BoxResult, usize, f32)> = Vec::new();
         let mut baseline = None;
+        let mut rows: Vec<(f32, f32)> = Vec::new();
         let mut flush_row = |eng: &mut Self, row: &mut Vec<(NodeId, Span, BoxResult, usize, f32)>, cursor_y: &mut f32, last: bool| {
             if row.is_empty() {
                 return;
@@ -1180,6 +1205,7 @@ impl<'a> Engine<'a> {
             if baseline.is_none() {
                 baseline = final_row[0].2.baseline.map(|b| *cursor_y + b);
             }
+            rows.push((y + *cursor_y, height));
             *cursor_y += height + if last { 0.0 } else { row_gap };
             row.clear();
         };
@@ -1209,6 +1235,10 @@ impl<'a> Engine<'a> {
             }
         }
         flush_row(self, &mut row, &mut cursor_y, true);
+        let cols = col_x.iter().zip(&widths).map(|(cx, cw)| (x + cx, *cw)).collect();
+        if let Some(bx) = self.out.boxes.iter_mut().rev().find(|b| b.node == id) {
+            bx.grid = Some(GridLines { cols, rows });
+        }
         (cursor_y, baseline)
     }
 
@@ -1774,6 +1804,7 @@ impl<'a> Engine<'a> {
                 depth: self.depth(*n),
                 inline: true,
                 horizontal_children: true,
+                grid: None,
             });
         }
         let insert_at = run_start.items;

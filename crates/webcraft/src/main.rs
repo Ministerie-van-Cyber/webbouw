@@ -21,6 +21,7 @@ mod ui_canvas;
 mod ui_code;
 mod ui_css;
 mod ui_element;
+mod ui_framework;
 mod ui_side;
 mod ui_style;
 mod ui_tree;
