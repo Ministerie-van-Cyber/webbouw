@@ -30,6 +30,8 @@ pub enum DragPayload {
     MyBlock(usize),
     /// One of the site's components (index into the component list).
     Component(usize),
+    /// A file from the Assets panel (index into its list).
+    Asset(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -51,6 +53,7 @@ pub const DEVICES: &[Device] = &[
 pub enum LeftTab {
     Library,
     Project,
+    Assets,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -248,6 +251,8 @@ pub struct WebCraftApp {
     pub ai: crate::ai::AiPanel,
     pub tools: crate::tools::ToolsState,
     pub components: crate::components_ui::ComponentsState,
+    pub assets: crate::assets::AssetsState,
+    pub publish: crate::publish::PublishState,
     /// The visible part of the page on the canvas (screen points), for screenshots.
     pub canvas_rect: Option<egui::Rect>,
     pub nietje: Nietje,
@@ -315,6 +320,8 @@ impl WebCraftApp {
             ai: crate::ai::AiPanel::new(ai_settings),
             tools: Default::default(),
             components: Default::default(),
+            assets: Default::default(),
+            publish: crate::publish::PublishState::new(cc.storage.and_then(|s| eframe::get_value(s, "publish")).unwrap_or_default()),
             canvas_rect: None,
             nietje: Nietje::new(nietje_mode),
             last_title: String::new(),
@@ -895,6 +902,7 @@ impl WebCraftApp {
             DragPayload::Node(n) => self.move_node(n, target, pos),
             DragPayload::Block(i) => self.insert_block(i, Some(target), Some(pos)),
             DragPayload::MyBlock(i) => self.insert_my_block(i, Some(target), Some(pos)),
+            DragPayload::Asset(i) => self.use_asset(i, Some(target), Some(pos)),
             DragPayload::Component(i) => {
                 if let Some(name) = self.components.list.get(i).map(|c| c.name.clone()) {
                     self.insert_component(&name, Some(target), Some(pos));
@@ -1265,6 +1273,11 @@ impl WebCraftApp {
                     self.save_all();
                 }
                 ui.separator();
+                if ui.add_enabled(has_page || self.project_root.is_some(), egui::Button::new("Export & publish…")).on_hover_text("Export to a folder or ZIP, or upload with FTP").clicked() {
+                    ui.close_menu();
+                    self.open_publish();
+                }
+                ui.separator();
                 if ui.add_enabled(has_page, crate::app::mbtn("Close page\tCtrl+W")).clicked() {
                     ui.close_menu();
                     let a = self.active;
@@ -1539,6 +1552,7 @@ impl WebCraftApp {
         self.save_block_dialog(ctx);
         self.create_component_dialog(ctx);
         self.components_window(ctx);
+        self.publish_window(ctx);
         self.project_dialog(ctx);
         self.mcp_window(ctx);
         // New page.
@@ -1912,11 +1926,13 @@ impl eframe::App for WebCraftApp {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.left_tab, LeftTab::Library, "Library");
                 ui.selectable_value(&mut self.left_tab, LeftTab::Project, "Project");
+                ui.selectable_value(&mut self.left_tab, LeftTab::Assets, "Assets");
             });
             ui.separator();
             match self.left_tab {
                 LeftTab::Library => self.library_ui(ui),
                 LeftTab::Project => self.project_ui(ui),
+                LeftTab::Assets => self.assets_ui(ui),
             }
         });
 
@@ -1980,6 +1996,7 @@ impl eframe::App for WebCraftApp {
         eframe::set_value(storage, "mcp", &self.mcp_enabled);
         eframe::set_value(storage, "nietje", &self.nietje.mode);
         eframe::set_value(storage, "ai", &self.ai.settings);
+        eframe::set_value(storage, "publish", &self.publish.settings);
     }
 }
 

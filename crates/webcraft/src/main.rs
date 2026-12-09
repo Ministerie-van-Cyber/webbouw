@@ -6,6 +6,7 @@
 
 mod ai;
 mod app;
+mod assets;
 mod components_ui;
 mod highlight;
 mod icon;
@@ -16,6 +17,7 @@ mod mcp_tools;
 mod nietje;
 mod paint;
 mod preview;
+mod publish;
 mod tools;
 mod ui_canvas;
 mod ui_code;

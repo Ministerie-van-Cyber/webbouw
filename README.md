@@ -19,6 +19,11 @@ connect over **MCP**, and **Nietje** keeps you company.
   with line breaking, flexbox, grid, positioning (relative/absolute/fixed), lists, images, form
   controls, gradients, shadows, rounded corners and overflow clipping.
 - **Devices**: Desktop, Laptop, Tablet, Mobile and Custom; media queries follow. Zoom and Fit.
+  Drag the handle on the page's edge to try any width. The **breakpoint bar** lists the widths
+  the page's media queries (and Bootstrap/Tailwind) use; click one to jump there. **Side view**
+  shows the page at a second width (e.g. phone next to desktop); click there to select.
+- **Layout guides**: selecting a grid shows its columns and rows, a Bootstrap `.row` its 12
+  columns, and a flex container its items.
 - **Select & edit**: click, hover badges, box-model view, double-click to edit text in place,
   context menus, drag and drop on the canvas and in the tree.
 - **DOM tree**: move, duplicate, wrap/unwrap, cut/copy/paste.
@@ -33,7 +38,26 @@ connect over **MCP**, and **Nietje** keeps you company.
   stylesheet (Ctrl+Enter applies).
 - **Live preview** through a built-in web server: reloads automatically, and clicking in the
   browser selects the element in WebCraft.
-- Multiple pages in tabs, undo/redo, project panel.
+- Multiple pages in tabs, undo/redo with a **History** panel (click a step to go back to it),
+  project panel.
+- **Components**: right-click an element → *Component → Create component*. Copies are kept in
+  step: change one and choose *Update all copies* to update it on every page of the site.
+  *Editable areas* inside a component keep their own content per copy.
+- **Master pages**: mark areas of a page as editable and it becomes a master page. *New page*
+  can start from it; after you save the master, WebCraft offers to update the pages made from it
+  (their editable areas, title and description stay). See *Tools → Components & master pages*.
+  Components live in `_components/` of the site; pages only get `data-wc-…` attributes.
+- **My blocks**: save any element (with its CSS) as a block and reuse it in every project.
+- **Assets** panel: images, fonts and media of the site with thumbnails and which are unused.
+  Click to insert (or to replace the selected image), drag onto the page, add files to the site;
+  clicking a font adds its `@font-face`.
+- **Find & replace** (Ctrl+F) in text and attributes; **Check page** (Tools) finds broken links
+  and images, missing alt texts and labels, heading order, duplicate ids and missing meta tags.
+- Pages changed by another program reload automatically (or WebCraft asks, if you have unsaved
+  edits).
+- **Export & publish** (File menu): export the site to a folder or ZIP, or upload it to your
+  web host over FTPS (or plain FTP), only sending what changed. WebCraft's `data-wc-…` markers
+  are removed on export unless you keep them.
 - **Bootstrap & Tailwind**: see below.
 - **AI assistant** (optional, bring your own model), see below.
 - **MCP server** (optional) for AI assistants, see below.
@@ -54,6 +78,9 @@ stay standard HTML that links the framework from the jsDelivr CDN, so they work 
   values like `w-[37rem]`, variants such as `md:`, `lg:`, `hover:`, `dark:`, `!`) and shows them as
   a read-only *Tailwind (generated)* stylesheet. The class field in the Element panel
   autocompletes Tailwind classes. The page itself uses the Tailwind Play CDN script.
+- **Visual class controls**: the Element panel shows Bootstrap or Tailwind controls for the
+  selection: display, width, spacing, text, colours (with the Tailwind palette), borders,
+  shadows, flex, grid, Bootstrap rows/columns and buttons, per breakpoint (all, sm, md, lg, …).
 
 Framework JavaScript (dropdowns, modals, …) doesn't run on the canvas; check it in the live
 preview.
@@ -63,6 +90,9 @@ preview.
 Turn it on with **Tools → AI assistant** (or on the start screen) and pick a provider in
 **AI settings**. A chat panel opens next to the canvas; describe a change and the assistant edits
 the open page with the same tools the MCP server offers. Every change is a normal undo step.
+**Saved prompts** (*Prompts ▾* in the panel, editable in AI settings) run common requests in one
+click, and right-clicking an element offers *Ask AI* with the same prompts for just that element.
+*Check page* can hand its findings to the assistant to fix.
 
 | Provider | What you need |
 |---|---|
@@ -169,6 +199,7 @@ webcraft [options] [page.html | site-folder]…
 | Ctrl+S / Ctrl+Shift+S | Save / save as |
 | Ctrl+W | Close page (closing the last one shows the start screen) |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl+F | Find & replace |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste element |
 | Ctrl+D | Duplicate |
 | Delete | Delete element |
@@ -197,6 +228,9 @@ crates/
     css.rs         stylesheet model, selectors, specificity, media queries
     style.rs       cascade and computed styles (var(), calc(), shorthands, …)
     page.rs        page + external stylesheets, undo/redo, insert/place
+    check.rs       page check, find & replace
+    components.rs  components, editable areas and master pages
+    export.rs      collecting a site for export, ZIP writer
     library.rs     building blocks and templates
     frameworks.rs  Bootstrap (bundled CSS) and Tailwind integration
     tailwind.rs    Tailwind utility generator and class suggestions
@@ -209,6 +243,11 @@ crates/
     mcp_tools.rs   the MCP tools, run on the UI thread
     ai.rs          the AI assistant panel (Anthropic and OpenAI-compatible APIs)
     ai/local.rs    hardware detection, local model recommendations, Ollama downloads
+    tools.rs       history, find & replace, page check, reload from disk, my blocks
+    components_ui.rs  components and master pages in the editor
+    ui_framework.rs   Bootstrap/Tailwind class controls
+    assets.rs      the Assets panel
+    publish.rs     export to folder/ZIP and FTP(S) publishing
     nietje.rs      Nietje
     icon.rs        the app icon, drawn in code
     app.rs, ui_*.rs  panels and interaction

@@ -359,7 +359,7 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
             };
             let valid = match *payload {
                 DragPayload::Node(n) => !doc.is_ancestor_of(n, id),
-                DragPayload::Block(_) | DragPayload::MyBlock(_) | DragPayload::Component(_) => true,
+                DragPayload::Block(_) | DragPayload::MyBlock(_) | DragPayload::Component(_) | DragPayload::Asset(_) => true,
             };
             if valid {
                 let stroke = Stroke::new(2.0_f32, Color32::from_rgb(255, 140, 0));
