@@ -164,6 +164,26 @@ pub struct AiSettings {
     pub remember_keys: bool,
     /// Maximum model round trips per message.
     pub max_steps: u32,
+    /// Reusable prompts (menu in the AI panel and "Ask AI" on elements).
+    pub prompts: Vec<SavedPrompt>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct SavedPrompt {
+    pub name: String,
+    pub text: String,
+}
+
+fn default_prompts() -> Vec<SavedPrompt> {
+    let p = |name: &str, text: &str| SavedPrompt { name: name.into(), text: text.into() };
+    vec![
+        p("Make it responsive", "Make the selected element (or the whole page if nothing is selected) look good on phones, tablets and desktops. Use the page's framework classes if it uses Bootstrap or Tailwind, otherwise media queries. Check the result at mobile width."),
+        p("Improve the text", "Improve the wording of the text in the selected element: clear, friendly and concise. Keep the meaning, the language and the HTML structure."),
+        p("Fix accessibility", "Check the selected element (or the page) for accessibility problems – alt texts, form labels, contrast, heading order, link texts, landmarks – and fix them."),
+        p("Modernize the design", "Give the selected element a more modern, polished design (spacing, typography, colours, subtle shadows/radius) that fits the rest of the page."),
+        p("Fill with example content", "Fill the selected element with realistic example content that fits the page's topic (no lorem ipsum)."),
+        p("Use the framework", "Rewrite the selected element's custom CSS to use the page's framework classes (Bootstrap or Tailwind) where possible, and remove CSS rules that are no longer needed."),
+    ]
 }
 
 impl Default for AiSettings {
@@ -176,6 +196,7 @@ impl Default for AiSettings {
             vision: true,
             remember_keys: false,
             max_steps: 25,
+            prompts: default_prompts(),
         }
     }
 }
@@ -307,6 +328,10 @@ pub struct AiPanel {
     models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     key_shown: bool,
     local: local::LocalState,
+    /// A prompt to send as soon as possible (from menus without access to the egui context).
+    pending: Option<String>,
+    focus: bool,
+    new_prompt_name: String,
 }
 
 impl AiPanel {
@@ -325,7 +350,16 @@ impl AiPanel {
             models_rx: None,
             key_shown: false,
             local: Default::default(),
+            pending: None,
+            focus: false,
+            new_prompt_name: String::new(),
         }
+    }
+
+    /// Shows the panel and puts the cursor in the message box.
+    pub fn focus_input(&mut self) {
+        self.open = true;
+        self.focus = true;
     }
 
     pub fn busy(&self) -> bool {
@@ -926,8 +960,42 @@ impl WebCraftApp {
         self.ai.job = Some(Job { rx, stop });
     }
 
+    /// Entries for the element context menu.
+    pub fn menu_extras(&self) -> crate::ui_tree::MenuExtras {
+        crate::ui_tree::MenuExtras {
+            ai_enabled: self.ai.settings.enabled,
+            ai_prompts: if self.ai.settings.enabled { self.ai.settings.prompts.iter().map(|p| p.name.clone()).collect() } else { Vec::new() },
+        }
+    }
+
+    /// Sends `text` to the assistant (opening the panel); runs on the next frame.
+    pub fn ai_queue_prompt(&mut self, text: &str) {
+        if !self.ai.settings.enabled {
+            self.set_status("Turn on the AI assistant first (Tools → AI assistant)");
+            return;
+        }
+        self.ai.open = true;
+        if self.ai.busy() {
+            self.set_status("The assistant is still working – try again when it's done");
+            return;
+        }
+        self.ai.pending = Some(text.to_string());
+    }
+
+    pub fn ai_run_saved_prompt(&mut self, i: usize) {
+        if let Some(p) = self.ai.settings.prompts.get(i).cloned() {
+            self.ai_queue_prompt(&p.text);
+        }
+    }
+
     /// Handles worker events; call once per frame.
     pub fn poll_ai(&mut self, ctx: &egui::Context) {
+        if let Some(p) = self.ai.pending.take() {
+            if !self.ai.busy() {
+                self.ai.input = p;
+                self.ai_send(ctx);
+            }
+        }
         if let Some(rx) = &self.ai.models_rx {
             if let Ok(r) = rx.try_recv() {
                 self.ai.models = Some(r);
@@ -1069,10 +1137,15 @@ impl WebCraftApp {
         ui.separator();
         let resp = ui.add(
             egui::TextEdit::multiline(&mut self.ai.input)
+                .id_salt("ai_input")
                 .hint_text("Describe a change… (Enter to send, Shift+Enter for a new line)")
                 .desired_rows(3)
                 .desired_width(f32::INFINITY),
         );
+        if self.ai.focus {
+            resp.request_focus();
+            self.ai.focus = false;
+        }
         let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
         if enter {
             // Remove the newline the key press added.
@@ -1088,7 +1161,37 @@ impl WebCraftApp {
             } else if ui.add_enabled(!self.ai.input.trim().is_empty(), egui::Button::new("Send")).clicked() || enter {
                 self.ai_send(&ctx);
             }
-            if ui.small_button("Undo AI change").on_hover_text("Undo the last change (Ctrl+Z)").clicked() && !self.pages.is_empty() {
+            let mut run = None;
+            let mut save = false;
+            ui.add_enabled_ui(!self.ai.busy(), |ui| {
+                ui.menu_button("Prompts ▾", |ui| {
+                    for (i, p) in self.ai.settings.prompts.iter().enumerate() {
+                        if ui.button(&p.name).on_hover_text(&p.text).clicked() {
+                            run = Some(i);
+                            ui.close_menu();
+                        }
+                    }
+                    ui.separator();
+                    if ui.add_enabled(!self.ai.input.trim().is_empty(), egui::Button::new("Save message as prompt…")).clicked() {
+                        save = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Edit prompts…").clicked() {
+                        self.ai.show_settings = true;
+                        ui.close_menu();
+                    }
+                });
+            });
+            if let Some(i) = run {
+                self.ai_run_saved_prompt(i);
+            }
+            if save {
+                let text = self.ai.input.trim().to_string();
+                let name: String = text.chars().take(32).collect();
+                self.ai.settings.prompts.push(SavedPrompt { name: if text.chars().count() > 32 { format!("{name}…") } else { name }, text });
+                self.set_status("Prompt saved – rename it in AI settings");
+            }
+            if ui.small_button("Undo").on_hover_text("Undo the last change (Ctrl+Z)").clicked() && !self.pages.is_empty() {
                 self.undo();
             }
         });
@@ -1205,6 +1308,47 @@ impl WebCraftApp {
             }
             ui.separator();
             ui.checkbox(&mut self.ai.settings.vision, "Let the model see screenshots of the canvas (needs a vision model)");
+            egui::CollapsingHeader::new(format!("Saved prompts ({})", self.ai.settings.prompts.len())).id_salt("ai_prompts").show(ui, |ui| {
+                ui.label(RichText::new("Used in the AI panel's Prompts menu and in “Ask AI” on elements (right-click). They work on the selected element.").small().weak());
+                let mut remove = None;
+                let mut up = None;
+                let n = self.ai.settings.prompts.len();
+                for (i, p) in self.ai.settings.prompts.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut p.name).desired_width(180.0));
+                        if i > 0 && ui.small_button("↑").clicked() {
+                            up = Some(i);
+                        }
+                        if ui.small_button("Delete").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    ui.add(egui::TextEdit::multiline(&mut p.text).desired_rows(2).desired_width(f32::INFINITY));
+                    if i + 1 < n {
+                        ui.separator();
+                    }
+                }
+                if let Some(i) = remove {
+                    self.ai.settings.prompts.remove(i);
+                }
+                if let Some(i) = up {
+                    self.ai.settings.prompts.swap(i, i - 1);
+                }
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.ai.new_prompt_name).hint_text("new prompt name").desired_width(180.0));
+                    if ui.add_enabled(!self.ai.new_prompt_name.trim().is_empty(), egui::Button::new("+ Add")).clicked() {
+                        let name = std::mem::take(&mut self.ai.new_prompt_name).trim().to_string();
+                        self.ai.settings.prompts.push(SavedPrompt { name, text: String::new() });
+                    }
+                    if ui.small_button("Restore defaults").clicked() {
+                        for d in default_prompts() {
+                            if !self.ai.settings.prompts.iter().any(|p| p.name == d.name) {
+                                self.ai.settings.prompts.push(d);
+                            }
+                        }
+                    }
+                });
+            });
             let mut remember = self.ai.settings.remember_keys;
             let where_ = keys_path().map(|p| crate::welcome::tilde(&p)).unwrap_or_default();
             if ui

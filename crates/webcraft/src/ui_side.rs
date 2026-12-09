@@ -32,7 +32,40 @@ impl WebCraftApp {
         ui.separator();
         let filter = self.library_filter.to_lowercase();
         let mut insert = None;
+        let mut insert_mine = None;
+        let mut delete_mine = None;
         egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, false]).show(ui, |ui| {
+            let mine: Vec<(usize, String, String)> = self
+                .tools
+                .my_blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| filter.is_empty() || b.name.to_lowercase().contains(&filter))
+                .map(|(i, b)| (i, b.name.clone(), b.html.clone()))
+                .collect();
+            if !mine.is_empty() {
+                egui::CollapsingHeader::new(RichText::new("My blocks").strong()).default_open(true).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, name, html) in mine {
+                            let resp = ui.add(egui::Button::new(&name).sense(Sense::click_and_drag())).on_hover_ui(|ui| {
+                                ui.label(RichText::new(html.chars().take(400).collect::<String>()).monospace().small());
+                            });
+                            if resp.clicked() {
+                                insert_mine = Some(i);
+                            }
+                            if resp.drag_started() {
+                                egui::DragAndDrop::set_payload(ui.ctx(), DragPayload::MyBlock(i));
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Delete block").clicked() {
+                                    delete_mine = Some(i);
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                    });
+                });
+            }
             for cat in CATEGORIES {
                 let blocks: Vec<(usize, &webcraft_core::library::Block)> = BLOCKS
                     .iter()
@@ -68,6 +101,12 @@ impl WebCraftApp {
         });
         if let Some(i) = insert {
             self.insert_block(i, None, None);
+        }
+        if let Some(i) = insert_mine {
+            self.insert_my_block(i, None, None);
+        }
+        if let Some(i) = delete_mine {
+            self.delete_my_block(i);
         }
     }
 

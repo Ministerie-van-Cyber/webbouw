@@ -26,6 +26,8 @@ use crate::welcome::Thumbnails;
 pub enum DragPayload {
     Node(NodeId),
     Block(usize),
+    /// One of the user's saved blocks.
+    MyBlock(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -54,6 +56,7 @@ pub enum RightTab {
     Element,
     Style,
     Css,
+    History,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -226,6 +229,7 @@ pub struct WebCraftApp {
     pub show_mcp: bool,
     pub pending_shots: Vec<PendingShot>,
     pub ai: crate::ai::AiPanel,
+    pub tools: crate::tools::ToolsState,
     /// The visible part of the page on the canvas (screen points), for screenshots.
     pub canvas_rect: Option<egui::Rect>,
     pub nietje: Nietje,
@@ -286,6 +290,7 @@ impl WebCraftApp {
             show_mcp: false,
             pending_shots: Vec::new(),
             ai: crate::ai::AiPanel::new(ai_settings),
+            tools: Default::default(),
             canvas_rect: None,
             nietje: Nietje::new(nietje_mode),
             last_title: String::new(),
@@ -753,6 +758,11 @@ impl WebCraftApp {
 
     pub fn insert_block(&mut self, idx: usize, target: Option<NodeId>, pos: Option<InsertPosition>) {
         let block = &BLOCKS[idx];
+        self.insert_snippet(block.name, block.html, block.css, block.framework(), target, pos);
+    }
+
+    /// Inserts HTML (plus the CSS rules it needs and, optionally, a framework) at the target.
+    pub fn insert_snippet(&mut self, name: &str, html: &str, css: &str, framework: Option<Framework>, target: Option<NodeId>, pos: Option<InsertPosition>) {
         let target = target.or_else(|| self.selected()).or_else(|| self.ps_ref().page.doc.body());
         let Some(target) = target else { return };
         let pos = pos.unwrap_or_else(|| self.smart_position(target));
@@ -760,24 +770,24 @@ impl WebCraftApp {
             self.set_status("Can't insert there");
             return;
         }
-        self.page().checkpoint(&format!("Insert {}", block.name));
+        self.page().checkpoint(&format!("Insert {name}"));
         let mut linked = None;
-        if let Some(fw) = block.framework() {
+        if let Some(fw) = framework {
             if frameworks::ensure(self.page(), fw) {
                 linked = Some(fw.name());
             }
         }
-        let ids = self.page().insert_html(block.html, target, pos);
-        if !block.css.is_empty() {
-            self.add_missing_css(block.css);
+        let ids = self.page().insert_html(html, target, pos);
+        if !css.trim().is_empty() {
+            self.add_missing_css(css);
         }
-        if let Some(first) = ids.first() {
+        if let Some(first) = ids.iter().find(|n| self.ps_ref().page.doc.is_element(**n)).or(ids.first()) {
             self.select(Some(*first));
             self.ps().scroll_to_selection = true;
         }
         match linked {
-            Some(fw) => self.set_status(format!("Inserted {} and linked {fw} into the page", block.name)),
-            None => self.set_status(format!("Inserted {}", block.name)),
+            Some(fw) => self.set_status(format!("Inserted {name} and linked {fw} into the page")),
+            None => self.set_status(format!("Inserted {name}")),
         }
     }
 
@@ -853,6 +863,7 @@ impl WebCraftApp {
         match payload {
             DragPayload::Node(n) => self.move_node(n, target, pos),
             DragPayload::Block(i) => self.insert_block(i, Some(target), Some(pos)),
+            DragPayload::MyBlock(i) => self.insert_my_block(i, Some(target), Some(pos)),
         }
     }
 
@@ -1064,6 +1075,9 @@ impl WebCraftApp {
         if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::P))) {
             self.start_preview();
         }
+        if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::F))) {
+            self.open_find();
+        }
         if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::Plus)) || i.consume_shortcut(&sc(cmd, Key::Equals))) {
             self.zoom = (self.zoom * 1.1).min(3.0);
             self.fit = false;
@@ -1241,8 +1255,14 @@ impl WebCraftApp {
                     self.redo();
                 }
                 ui.separator();
+                if ui.add(crate::app::mbtn("Find & replace…\tCtrl+F")).clicked() {
+                    ui.close_menu();
+                    self.open_find();
+                }
+                ui.separator();
                 let sel = self.selected();
-                if let Some(cmd) = crate::ui_tree::element_commands(ui, sel.is_some()) {
+                let extras = self.menu_extras();
+                if let Some(cmd) = crate::ui_tree::element_commands(ui, sel.is_some(), &extras) {
                     if let Some(id) = sel {
                         self.apply_command(cmd, id);
                     }
@@ -1286,6 +1306,15 @@ impl WebCraftApp {
             });
             ui.menu_button("Tools", |ui| {
                 let has_page = !self.pages.is_empty();
+                if ui.add_enabled(has_page, egui::Button::new("Check page…")).on_hover_text("Broken links and images, alt texts, labels, headings, ids").clicked() {
+                    self.tools.check.open = true;
+                    ui.close_menu();
+                }
+                if ui.add_enabled(has_page, crate::app::mbtn("Find & replace…\tCtrl+F")).clicked() {
+                    self.open_find();
+                    ui.close_menu();
+                }
+                ui.separator();
                 ui.add_enabled_ui(has_page, |ui| {
                     ui.menu_button("Frameworks", |ui| {
                         for fw in [Framework::Bootstrap, Framework::Tailwind] {
@@ -1463,6 +1492,9 @@ impl WebCraftApp {
 
     fn dialogs(&mut self, ctx: &Context) {
         self.ai_settings_window(ctx);
+        self.find_window(ctx);
+        self.check_window(ctx);
+        self.save_block_dialog(ctx);
         self.project_dialog(ctx);
         self.mcp_window(ctx);
         // New page.
@@ -1776,6 +1808,9 @@ impl eframe::App for WebCraftApp {
         }
         self.poll_mcp(ctx);
         self.poll_ai(ctx);
+        if !self.pages.is_empty() {
+            self.watch_disk(ctx);
+        }
 
         if self.inline_edit.is_none() && self.new_page.is_none() && self.new_rule.is_none() && self.new_project.is_none() {
             self.shortcuts(ctx);
@@ -1829,12 +1864,14 @@ impl eframe::App for WebCraftApp {
                 ui.selectable_value(&mut self.right_tab, RightTab::Element, "Element");
                 ui.selectable_value(&mut self.right_tab, RightTab::Style, "Style");
                 ui.selectable_value(&mut self.right_tab, RightTab::Css, "CSS rules");
+                ui.selectable_value(&mut self.right_tab, RightTab::History, "History");
             });
             ui.separator();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.right_tab {
                 RightTab::Element => self.element_ui(ui),
                 RightTab::Style => self.style_ui(ui),
                 RightTab::Css => self.css_ui(ui),
+                RightTab::History => self.history_ui(ui),
             });
         });
 
@@ -1858,6 +1895,7 @@ impl eframe::App for WebCraftApp {
                 if self.pages.is_empty() {
                     return;
                 }
+                self.disk_conflict_banner(ui);
                 self.canvas_ui(ui);
             })
             .response

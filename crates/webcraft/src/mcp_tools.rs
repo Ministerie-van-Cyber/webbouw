@@ -121,6 +121,8 @@ pub fn tools() -> Value {
          "inputSchema": page_only(json!({"selector": {"type": "string"}, "media": {"type": "string"}}), &["selector"])},
         {"name": "set_stylesheet", "description": "Replace the full text of a stylesheet.",
          "inputSchema": page_only(json!({"sheet": {"type": "integer"}, "css": {"type": "string"}}), &["sheet", "css"])},
+        {"name": "check_page", "description": "Check the page for problems: broken links/images, missing alt texts and form labels, heading order, duplicate ids, missing title/lang/viewport. Returns a list with element ids.",
+         "inputSchema": page_only(json!({}), &[])},
         {"name": "add_framework", "description": "Link a CSS framework into the page: Bootstrap 5 (CSS + JS bundle from the jsDelivr CDN) or Tailwind CSS (Play CDN script; WebCraft generates the utilities for the canvas). After that, style with the framework's classes via set_attributes/insert_html.",
          "inputSchema": page_only(json!({"framework": {"type": "string", "enum": ["bootstrap", "tailwind"]}}), &["framework"])},
         {"name": "select", "description": "Select an element in the editor so the user sees it (scrolls to it).",
@@ -725,6 +727,18 @@ impl WebCraftApp {
                 self.page().set_sheet_text(src, &text);
                 self.after_mcp_edit(None);
                 done("Stylesheet replaced")
+            }
+            "check_page" => {
+                self.mcp_page_arg(a)?;
+                let issues = webcraft_core::check::check(&self.ps_ref().page);
+                if issues.is_empty() {
+                    return done("No problems found.");
+                }
+                let lines: Vec<String> = issues
+                    .iter()
+                    .map(|i| format!("{}: {}{}", i.severity.label(), i.message, i.node.map(|n| format!(" [#{}]", n.0)).unwrap_or_default()))
+                    .collect();
+                done(lines.join("\n"))
             }
             "add_framework" => {
                 self.mcp_page_arg(a)?;

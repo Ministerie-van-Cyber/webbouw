@@ -60,7 +60,13 @@ pub struct Page {
     revision: u64,
     history: History,
     sheets_cache: Option<(u64, Vec<SheetInfo>)>,
+    /// Modification times of the page and its local stylesheets as of the last open/save,
+    /// to notice edits made by other programs.
+    known_stamp: DiskStamp,
 }
+
+/// `(file, modified)` for a page and its local stylesheets.
+pub type DiskStamp = Vec<(PathBuf, Option<std::time::SystemTime>)>;
 
 impl Page {
     pub fn new(doc: Document) -> Self {
@@ -74,6 +80,7 @@ impl Page {
             revision: 1,
             history: History::default(),
             sheets_cache: None,
+            known_stamp: Vec::new(),
         }
     }
 
@@ -81,6 +88,7 @@ impl Page {
         let mut page = Self::new(html::parse_document(src));
         page.path = path;
         page.load_externals();
+        page.known_stamp = page.disk_stamp();
         page
     }
 
@@ -355,6 +363,14 @@ impl Page {
         !self.history.redo.is_empty()
     }
 
+    /// Labels of the undo steps (oldest first) and redo steps (next redo first).
+    pub fn history_labels(&self) -> (Vec<String>, Vec<String>) {
+        (
+            self.history.undo.iter().map(|s| s.label.clone()).collect(),
+            self.history.redo.iter().rev().map(|s| s.label.clone()).collect(),
+        )
+    }
+
     pub fn undo_label(&self) -> Option<&str> {
         self.history.undo.last().map(|s| s.label.as_str())
     }
@@ -387,7 +403,43 @@ impl Page {
             }
         }
         self.dirty = false;
+        self.known_stamp = self.disk_stamp();
         Ok(written)
+    }
+
+    /// Current modification times of the page file and its local stylesheets.
+    pub fn disk_stamp(&self) -> DiskStamp {
+        let mut files: Vec<PathBuf> = self.path.iter().cloned().collect();
+        files.extend(self.externals.iter().filter(|e| e.local).map(|e| e.path.clone()));
+        files.into_iter().map(|p| {
+            let t = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+            (p, t)
+        }).collect()
+    }
+
+    /// True when another program changed the page or one of its stylesheets since the last
+    /// open/save.
+    pub fn changed_on_disk(&self) -> bool {
+        self.path.is_some() && self.disk_stamp() != self.known_stamp
+    }
+
+    /// Forget about outside changes (keep the version in the editor).
+    pub fn accept_disk_state(&mut self) {
+        self.known_stamp = self.disk_stamp();
+    }
+
+    /// Re-reads the page and its stylesheets from disk. Undoable: checkpoints first.
+    pub fn reload_from_disk(&mut self) -> std::io::Result<()> {
+        let Some(path) = self.path.clone() else { return Ok(()) };
+        let src = std::fs::read_to_string(&path)?;
+        self.checkpoint("Reload from disk");
+        let fresh = Self::from_html(&src, Some(path));
+        self.doc = fresh.doc;
+        self.externals = fresh.externals;
+        self.known_stamp = fresh.known_stamp;
+        self.touch();
+        self.dirty = false;
+        Ok(())
     }
 
     pub fn save_as(&mut self, path: PathBuf) -> std::io::Result<Vec<PathBuf>> {

@@ -15,6 +15,7 @@ mod mcp_tools;
 mod nietje;
 mod paint;
 mod preview;
+mod tools;
 mod ui_canvas;
 mod ui_code;
 mod ui_css;

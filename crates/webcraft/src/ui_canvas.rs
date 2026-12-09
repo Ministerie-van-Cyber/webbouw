@@ -280,7 +280,8 @@ impl WebCraftApp {
                     ui.label(egui::RichText::new(self.ps_ref().page.doc.label(n)).strong());
                     ui.separator();
                 }
-                if let Some(cmd) = crate::ui_tree::element_commands(ui, node.is_some()) {
+                let extras = self.menu_extras();
+                if let Some(cmd) = crate::ui_tree::element_commands(ui, node.is_some(), &extras) {
                     if let Some(n) = node {
                         self.apply_command(cmd, n);
                     }

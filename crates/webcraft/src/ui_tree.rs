@@ -21,10 +21,23 @@ pub enum ElementCommand {
     MoveDown,
     Wrap(&'static str),
     Unwrap,
+    SaveAsBlock,
+    /// Run saved AI prompt `n` on the element.
+    AskAi(usize),
+    /// Open the AI panel to ask about the element.
+    AskAiCustom,
+}
+
+/// Extra, state-dependent entries for the element menu.
+#[derive(Default, Clone)]
+pub struct MenuExtras {
+    /// Names of the saved AI prompts; empty when the AI assistant is off.
+    pub ai_prompts: Vec<String>,
+    pub ai_enabled: bool,
 }
 
 /// Shows element commands in a menu; returns the chosen one.
-pub fn element_commands(ui: &mut Ui, enabled: bool) -> Option<ElementCommand> {
+pub fn element_commands(ui: &mut Ui, enabled: bool, extras: &MenuExtras) -> Option<ElementCommand> {
     use ElementCommand::*;
     let mut out = None;
     ui.add_enabled_ui(enabled, |ui| {
@@ -63,6 +76,26 @@ pub fn element_commands(ui: &mut Ui, enabled: bool) -> Option<ElementCommand> {
         if ui.button("Unwrap (keep children)").clicked() {
             out = Some(Unwrap);
             ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("Save as block…").on_hover_text("Reuse it from the library in any project").clicked() {
+            out = Some(SaveAsBlock);
+            ui.close_menu();
+        }
+        if extras.ai_enabled {
+            ui.menu_button("✨ Ask AI", |ui| {
+                for (i, name) in extras.ai_prompts.iter().enumerate() {
+                    if ui.button(name).clicked() {
+                        out = Some(AskAi(i));
+                        ui.close_menu();
+                    }
+                }
+                ui.separator();
+                if ui.button("Ask something else…").clicked() {
+                    out = Some(AskAiCustom);
+                    ui.close_menu();
+                }
+            });
         }
     });
     out
@@ -110,6 +143,15 @@ impl WebCraftApp {
             MoveDown => self.move_sibling(id, false),
             Wrap(tag) => self.wrap(id, tag),
             Unwrap => self.unwrap(id),
+            SaveAsBlock => self.start_save_block(id),
+            AskAi(i) => {
+                self.select(Some(id));
+                self.ai_run_saved_prompt(i);
+            }
+            AskAiCustom => {
+                self.select(Some(id));
+                self.ai.focus_input();
+            }
         }
     }
 
@@ -118,10 +160,11 @@ impl WebCraftApp {
         let selected = self.selected();
         let scroll = std::mem::take(&mut self.ps().scroll_to_selection_tree);
         let hovered_canvas = self.ps_ref().hovered;
+        let extras = self.menu_extras();
         egui::ScrollArea::both().auto_shrink([false, false]).id_salt(("tree", self.active)).show(ui, |ui| {
             let ps = self.ps_ref();
             let doc = &ps.page.doc;
-            let ctx = TreeCtx { doc, expanded: &ps.expanded, selected, hovered: hovered_canvas, scroll };
+            let ctx = TreeCtx { doc, expanded: &ps.expanded, selected, hovered: hovered_canvas, scroll, extras: &extras };
             for c in doc.children(doc.root()).to_vec() {
                 if doc.is_element(c) {
                     tree_node(ui, &ctx, c, 0, &mut actions);
@@ -166,6 +209,7 @@ struct TreeCtx<'a> {
     selected: Option<NodeId>,
     hovered: Option<NodeId>,
     scroll: bool,
+    extras: &'a MenuExtras,
 }
 
 const ROW_H: f32 = 20.0;
@@ -249,7 +293,7 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
     resp.context_menu(|ui| {
         ui.label(RichText::new(doc.label(id)).strong());
         ui.separator();
-        if let Some(cmd) = element_commands(ui, true) {
+        if let Some(cmd) = element_commands(ui, true, cx.extras) {
             actions.command = Some((cmd, id));
         }
     });
@@ -273,7 +317,7 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
             };
             let valid = match *payload {
                 DragPayload::Node(n) => !doc.is_ancestor_of(n, id),
-                DragPayload::Block(_) => true,
+                DragPayload::Block(_) | DragPayload::MyBlock(_) => true,
             };
             if valid {
                 let stroke = Stroke::new(2.0_f32, Color32::from_rgb(255, 140, 0));
