@@ -24,6 +24,7 @@ pub mod page;
 pub mod style;
 pub mod tailwind;
 pub mod tailwind_colors;
+pub mod text_fx;
 
 pub use dom::{Document, NodeId, NodeKind};
 pub use page::{InsertPosition, Page, SheetSource};

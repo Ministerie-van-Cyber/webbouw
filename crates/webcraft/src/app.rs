@@ -98,6 +98,10 @@ pub struct InlineEdit {
     pub text: String,
     pub rect: egui::Rect,
     pub focus: bool,
+    /// Last text selection (char indices) while the editor had focus.
+    pub sel: Option<(usize, usize)>,
+    /// Selection to restore on the next frame (after an effect was applied).
+    pub set_cursor: Option<(usize, usize)>,
 }
 
 pub struct LayoutKey {
@@ -919,7 +923,7 @@ impl WebCraftApp {
             return;
         }
         let text = html::write_inner(doc, id);
-        self.inline_edit = Some(InlineEdit { node: id, text, rect, focus: true });
+        self.inline_edit = Some(InlineEdit { node: id, text, rect, focus: true, sel: None, set_cursor: None });
     }
 
     pub fn commit_inline_edit(&mut self) {

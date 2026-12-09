@@ -540,22 +540,41 @@ impl WebCraftApp {
     }
 
     fn inline_edit_ui(&mut self, ctx: &egui::Context) {
-        let Some(ed) = &mut self.inline_edit else { return };
+        if self.inline_edit.is_none() {
+            return;
+        }
         let mut commit = false;
         let mut cancel = false;
-        let width = ed.rect.width().max(260.0);
+        let width = self.inline_edit.as_ref().map_or(260.0, |ed| ed.rect.width().max(360.0));
+        let pos = self.inline_edit.as_ref().map(|ed| ed.rect.left_top()).unwrap_or_default();
+        let te_id = egui::Id::new("inline_edit_text");
         egui::Area::new(egui::Id::new("inline_edit"))
-            .fixed_pos(ed.rect.left_top())
+            .fixed_pos(pos)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(width);
                     ui.label(egui::RichText::new("Edit text (HTML allowed) · Enter = apply · Shift+Enter = new line · Esc = cancel").small().weak());
-                    let te = egui::TextEdit::multiline(&mut ed.text)
+                    let Some(ed) = &mut self.inline_edit else { return };
+                    if let Some((a, b)) = ed.set_cursor.take() {
+                        if let Some(mut st) = egui::text_edit::TextEditState::load(ui.ctx(), te_id) {
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
+                            st.store(ui.ctx(), te_id);
+                        }
+                    }
+                    let out = egui::TextEdit::multiline(&mut ed.text)
+                        .id(te_id)
                         .desired_width(width)
                         .desired_rows(2)
-                        .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter));
-                    let resp = ui.add(te);
+                        .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
+                        .show(ui);
+                    let resp = out.response;
+                    if resp.has_focus() {
+                        if let Some(r) = out.cursor_range {
+                            let r = r.as_ccursor_range();
+                            ed.sel = Some((r.primary.index, r.secondary.index));
+                        }
+                    }
                     if ed.focus {
                         resp.request_focus();
                         ed.focus = false;
@@ -567,6 +586,7 @@ impl WebCraftApp {
                             commit = true;
                         }
                     }
+                    self.inline_effects_bar(ui);
                     ui.horizontal(|ui| {
                         if ui.button("Apply").clicked() {
                             commit = true;

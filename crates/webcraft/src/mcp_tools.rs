@@ -138,6 +138,11 @@ pub fn tools() -> Value {
                 "style": {"type": "string", "enum": ["classic", "neon", "night", "candy"]}
             }, "required": ["label"]}}
          }), &["buttons"])},
+        {"name": "apply_text_effect", "description": "Put a text effect (neon glow, glitch, highlighter, flicker, redacted, rainbow, blink, …) on an element, or with `text` on the first occurrence of that text inside it (wrapped in a <span>). Calling it again on an element that has the effect removes it.",
+         "inputSchema": with_target(json!({
+            "effect": {"type": "string", "enum": webcraft_core::text_fx::EFFECTS.iter().map(|e| e.class).collect::<Vec<_>>(), "description": webcraft_core::text_fx::EFFECTS.iter().map(|e| format!("{}: {}", e.class, e.description)).collect::<Vec<_>>().join("; ")},
+            "text": {"type": "string", "description": "only this part of the element's text"}
+         }), &["effect"])},
         {"name": "list_components", "description": "List the site's reusable components (shared header, footer, cards…) with their HTML. Instances carry data-wc-component=\"name\"; parts marked data-wc-editable differ per copy. Use insert_component to reuse one; after editing a copy, update_component pushes it to every page.",
          "inputSchema": page_only(json!({}), &[])},
         {"name": "insert_component", "description": "Insert a copy of one of the site's components (see list_components).",
@@ -809,6 +814,30 @@ impl WebCraftApp {
                 let sel = self.selected();
                 self.after_mcp_edit(sel);
                 done(format!("Inserted {} button(s).", set.buttons.len()))
+            }
+            "apply_text_effect" => {
+                let n = self.mcp_target(a, false)?;
+                let ename = str_arg(a, "effect")?;
+                let fx = webcraft_core::text_fx::EFFECTS
+                    .iter()
+                    .find(|e| e.class == ename || e.name.eq_ignore_ascii_case(ename))
+                    .ok_or_else(|| format!("unknown effect '{ename}'"))?;
+                match a.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+                    None => self.toggle_text_effect(n, fx),
+                    Some(t) => {
+                        let inner = html::write_inner(&self.ps_ref().page.doc, n);
+                        let needle = escape_text(t);
+                        let at = inner.find(&needle).or_else(|| inner.find(t)).ok_or_else(|| format!("'{t}' not found in the element's HTML: {inner}"))?;
+                        let len = if inner[at..].starts_with(&needle) { needle.len() } else { t.len() };
+                        let (new, _) = webcraft_core::text_fx::wrap_range(&inner, at, at + len, fx).ok_or("nothing to wrap")?;
+                        self.page().checkpoint(&format!("AI: {}", fx.name));
+                        crate::app::set_inner_html(self.page(), n, &new);
+                        self.add_missing_css(fx.css);
+                        self.page().touch();
+                    }
+                }
+                self.after_mcp_edit(Some(n));
+                done(format!("{}: {}", fx.name, describe(&self.ps_ref().page.doc, n)))
             }
             "list_components" => {
                 self.mcp_page_arg(a)?;

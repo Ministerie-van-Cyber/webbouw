@@ -116,6 +116,15 @@ preview.
   - Images you pick are copied into `img/buttons/`. Reorder or remove buttons and update the
     wall at any time.
 
+- **Text effects**: double-click a text element, **select words** in the text editor and click
+  an effect. The words are wrapped in a `<span>` with that effect. With nothing selected, the
+  effect goes on the whole element. The editor shows the effects that fit the page's preset.
+  - *Cyberpunk*: neon glow (two colours), flicker, glitch, highlight (two colours), RGB split,
+    redacted (shows on hover), outline, terminal caret, scan line and pulse.
+  - *Retro*: rainbow, blink, marker, drop shadow and wavy underline.
+  - The Element panel's **Text effects** section switches effects on and off for the selected
+    element; effects can be stacked. *Remove effect span* takes an effect span away again.
+
 Animations (glitch, blinking, scrolling text), text glow and scanlines only show in the live
 preview; the canvas shows the static design.
 
@@ -193,7 +202,7 @@ with Ctrl+Z:
 | `insert_html`, `insert_block`, `move_element`, `remove_element` | change structure |
 | `set_attributes`, `set_inline_style` | attributes, classes, inline styles |
 | `set_css_rule`, `remove_css_rule`, `set_stylesheet` | CSS rules (also inside media queries) |
-| `apply_style_preset`, `insert_88x31_buttons` | cyberpunk/retro style presets and 88×31 button walls |
+| `apply_style_preset`, `insert_88x31_buttons`, `apply_text_effect` | cyberpunk/retro style presets, 88×31 button walls, text effects |
 | `select`, `set_device`, `undo`, `redo` | drive the editor |
 | `get_screenshot` | a PNG of the canvas, so the assistant can see the result |
 
@@ -269,6 +278,7 @@ crates/
     library.rs     building blocks and templates
     presets.rs     style presets, CSS merging, 88×31 buttons
     snippets.rs    CSS shared by the cyberpunk/retro blocks, templates and presets
+    text_fx.rs     text effects and wrapping a text selection in a span
     frameworks.rs  Bootstrap (bundled CSS) and Tailwind integration
     tailwind.rs    Tailwind utility generator and class suggestions
   webcraft/        the desktop app (egui/eframe)
@@ -285,6 +295,7 @@ crates/
     ui_framework.rs   Bootstrap/Tailwind class controls
     assets.rs      the Assets panel
     buttons88.rs   style presets menu and the 88×31 button dialog
+    text_fx_ui.rs  text effects in the inline editor and Element panel
     publish.rs     export to folder/ZIP and FTP(S) publishing
     nietje.rs      Nietje
     icon.rs        the app icon, drawn in code
