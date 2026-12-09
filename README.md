@@ -59,6 +59,8 @@ connect over **MCP**, and **Nietje** keeps you company.
   web host over FTPS (or plain FTP), only sending what changed. WebCraft's `data-wc-…` markers
   are removed on export unless you keep them.
 - **Bootstrap & Tailwind**: see below.
+- **Cyberpunk and retro web**: style presets, blocks, templates and an 88×31 button placer, see
+  below.
 - **AI assistant** (optional, bring your own model), see below.
 - **MCP server** (optional) for AI assistants, see below.
 - **Nietje** (optional), see below.
@@ -84,6 +86,38 @@ stay standard HTML that links the framework from the jsDelivr CDN, so they work 
 
 Framework JavaScript (dropdowns, modals, …) doesn't run on the canvas; check it in the live
 preview.
+
+## Cyberpunk and retro web
+
+- **Style presets** (*Tools → Style presets*) give a page a whole look in one click: colours,
+  fonts and base styles for body, headings, links, forms and rules.
+  - *Cyberpunk*: **Neon Night** (cyan/magenta on black), **Toxic Terminal** (green phosphor),
+    **Blade Amber** (amber and red). They add scanlines and a grid background.
+  - *Retro*: **Homestead '98** (dark blue, lime links), **Desktop 95** (teal and grey bevels),
+    **Plain Paper '96** (browser grey, blue/purple links) and **Arcade Pixel** (pixel font).
+  - A preset is a set of CSS variables (`--wc-bg`, `--wc-fg`, `--wc-accent`, `--wc-accent2`,
+    `--wc-panel`, `--wc-font`, `--wc-display`, …) in the page stylesheet. Switching presets
+    replaces the previous one and keeps your own rules and declarations. Web fonts (Orbitron,
+    Share Tech Mono, VT323, Press Start 2P, Comic Neue) load from Google Fonts, with local
+    fallbacks.
+- **Library blocks** follow the preset colours.
+  - *Cyberpunk*: neon hero with glitch heading, status-bar nav, neon buttons, terminal window,
+    HUD panel with meters, data cards, news ticker, neon divider and data panel.
+  - *Retro*: 88×31 button wall and list, scrolling text, under construction, hit counter,
+    webring, guestbook, retro window, blinkies, sidebar layout, "what's new", "link to me"
+    and a "best viewed in 800×600" footer.
+- **Templates**: *Cyberpunk* and *Retro homepage*.
+- **88×31 buttons** (*Tools → 88×31 buttons…*, or *Edit buttons…* in the Element panel when a
+  button wall is selected):
+  - Each button has an image or a drawn text button (classic grey, neon, night blue, candy), a
+    link and a site name for the tooltip.
+  - Lay buttons out as a **wall**, or as a **list** with the site name and your own text after
+    each button.
+  - Images you pick are copied into `img/buttons/`. Reorder or remove buttons and update the
+    wall at any time.
+
+Animations (glitch, blinking, scrolling text), text glow and scanlines only show in the live
+preview; the canvas shows the static design.
 
 ## AI assistant (optional, bring your own model)
 
@@ -159,6 +193,7 @@ with Ctrl+Z:
 | `insert_html`, `insert_block`, `move_element`, `remove_element` | change structure |
 | `set_attributes`, `set_inline_style` | attributes, classes, inline styles |
 | `set_css_rule`, `remove_css_rule`, `set_stylesheet` | CSS rules (also inside media queries) |
+| `apply_style_preset`, `insert_88x31_buttons` | cyberpunk/retro style presets and 88×31 button walls |
 | `select`, `set_device`, `undo`, `redo` | drive the editor |
 | `get_screenshot` | a PNG of the canvas, so the assistant can see the result |
 
@@ -232,6 +267,8 @@ crates/
     components.rs  components, editable areas and master pages
     export.rs      collecting a site for export, ZIP writer
     library.rs     building blocks and templates
+    presets.rs     style presets, CSS merging, 88×31 buttons
+    snippets.rs    CSS shared by the cyberpunk/retro blocks, templates and presets
     frameworks.rs  Bootstrap (bundled CSS) and Tailwind integration
     tailwind.rs    Tailwind utility generator and class suggestions
   webcraft/        the desktop app (egui/eframe)
@@ -247,6 +284,7 @@ crates/
     components_ui.rs  components and master pages in the editor
     ui_framework.rs   Bootstrap/Tailwind class controls
     assets.rs      the Assets panel
+    buttons88.rs   style presets menu and the 88×31 button dialog
     publish.rs     export to folder/ZIP and FTP(S) publishing
     nietje.rs      Nietje
     icon.rs        the app icon, drawn in code

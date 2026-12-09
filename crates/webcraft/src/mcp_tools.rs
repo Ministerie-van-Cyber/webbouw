@@ -123,6 +123,21 @@ pub fn tools() -> Value {
          "inputSchema": page_only(json!({"sheet": {"type": "integer"}, "css": {"type": "string"}}), &["sheet", "css"])},
         {"name": "check_page", "description": "Check the page for problems: broken links/images, missing alt texts and form labels, heading order, duplicate ids, missing title/lang/viewport. Returns a list with element ids.",
          "inputSchema": page_only(json!({}), &[])},
+        {"name": "apply_style_preset", "description": "Give the page a whole-site look: colours, fonts and base styles as CSS variables (--wc-bg, --wc-fg, --wc-accent, --wc-accent2, --wc-panel, --wc-font, --wc-display…). Replaces an earlier preset. The library's Cyberpunk and Retro blocks follow these colours.",
+         "inputSchema": page_only(json!({"preset": {"type": "string", "enum": webcraft_core::presets::PRESETS.iter().map(|p| p.name).collect::<Vec<_>>()}}), &["preset"])},
+        {"name": "insert_88x31_buttons", "description": "Insert a wall (side by side) or list (one per line, with the site name and text after it) of 88x31 retro link buttons. A button without an image is drawn as a text button.",
+         "inputSchema": with_target(json!({
+            "position": position,
+            "layout": {"type": "string", "enum": ["wall", "list"]},
+            "new_tab": {"type": "boolean"},
+            "buttons": {"type": "array", "items": {"type": "object", "properties": {
+                "label": {"type": "string", "description": "site name; text of a text button and the tooltip"},
+                "href": {"type": "string"},
+                "image": {"type": "string", "description": "path or URL of an 88x31 image; omit for a text button"},
+                "note": {"type": "string", "description": "text after the button (list layout)"},
+                "style": {"type": "string", "enum": ["classic", "neon", "night", "candy"]}
+            }, "required": ["label"]}}
+         }), &["buttons"])},
         {"name": "list_components", "description": "List the site's reusable components (shared header, footer, cards…) with their HTML. Instances carry data-wc-component=\"name\"; parts marked data-wc-editable differ per copy. Use insert_component to reuse one; after editing a copy, update_component pushes it to every page.",
          "inputSchema": page_only(json!({}), &[])},
         {"name": "insert_component", "description": "Insert a copy of one of the site's components (see list_components).",
@@ -745,6 +760,55 @@ impl WebCraftApp {
                     .map(|i| format!("{}: {}{}", i.severity.label(), i.message, i.node.map(|n| format!(" [#{}]", n.0)).unwrap_or_default()))
                     .collect();
                 done(lines.join("\n"))
+            }
+            "apply_style_preset" => {
+                self.mcp_page_arg(a)?;
+                let name = str_arg(a, "preset")?;
+                let p = webcraft_core::presets::find(name).ok_or_else(|| format!("unknown preset '{name}'"))?;
+                self.apply_style_preset(p);
+                let sel = self.selected();
+                self.after_mcp_edit(sel);
+                done(format!("Applied the {} preset ({}).", p.name, p.description))
+            }
+            "insert_88x31_buttons" => {
+                use webcraft_core::presets::{Button88, ButtonLayout, ButtonSet, TextStyle};
+                let n = self.mcp_target(a, true)?;
+                let pos = parse_position(a)?;
+                let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                let buttons: Vec<Button88> = a
+                    .get("buttons")
+                    .and_then(Value::as_array)
+                    .ok_or("buttons must be an array")?
+                    .iter()
+                    .map(|b| Button88 {
+                        label: s(b, "label"),
+                        href: s(b, "href"),
+                        image: s(b, "image"),
+                        note: s(b, "note"),
+                        style: match s(b, "style").as_str() {
+                            "neon" => TextStyle::Neon,
+                            "night" => TextStyle::Night,
+                            "candy" => TextStyle::Candy,
+                            _ => TextStyle::Classic,
+                        },
+                    })
+                    .collect();
+                if buttons.is_empty() {
+                    return Err("give at least one button".into());
+                }
+                let set = ButtonSet {
+                    layout: if a.get("layout").and_then(Value::as_str) == Some("list") { ButtonLayout::List } else { ButtonLayout::Wall },
+                    new_tab: a.get("new_tab").and_then(Value::as_bool).unwrap_or(true),
+                    buttons,
+                };
+                let html = webcraft_core::presets::buttons_html(&set);
+                if !self.ps_ref().page.can_place(None, n, pos) {
+                    return Err("can't insert there (try another position)".into());
+                }
+                self.insert_snippet("88×31 buttons", &html, webcraft_core::presets::BUTTONS_CSS, None, Some(n), Some(pos));
+                let sel = self.selected();
+                self.after_mcp_edit(sel);
+                done(format!("Inserted {} button(s).", set.buttons.len()))
             }
             "list_components" => {
                 self.mcp_page_arg(a)?;

@@ -8,6 +8,9 @@
 //! * [`library`]: insertable building blocks and page templates
 //! * [`frameworks`], [`tailwind`]: Bootstrap and Tailwind support
 
+#[macro_use]
+mod snippets;
+
 pub mod check;
 pub mod components;
 pub mod css;
@@ -16,6 +19,7 @@ pub mod dom;
 pub mod frameworks;
 pub mod html;
 pub mod library;
+pub mod presets;
 pub mod page;
 pub mod style;
 pub mod tailwind;

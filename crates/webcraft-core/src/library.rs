@@ -8,7 +8,7 @@ pub struct Block {
     pub css: &'static str,
 }
 
-pub const CATEGORIES: &[&str] = &["Text", "Basic", "Layout", "Forms", "Media", "Sections", "Bootstrap", "Tailwind"];
+pub const CATEGORIES: &[&str] = &["Text", "Basic", "Layout", "Forms", "Media", "Sections", "Bootstrap", "Tailwind", "Cyberpunk", "Retro"];
 
 impl Block {
     /// The CSS framework a block is written for; inserting it links the framework into the page.
@@ -210,6 +210,76 @@ pub const BLOCKS: &[Block] = &[
         html: "<footer class=\"bg-slate-900 px-8 py-8 text-center text-sm text-slate-400\">\n<p>&copy; 2026 Your Company. All rights reserved.</p>\n</footer>",
         css: "",
     },
+    // Cyberpunk (colours come from the style preset variables, with neon fallbacks)
+    Block {
+        name: "Neon hero",
+        category: "Cyberpunk",
+        html: "<section class=\"cy-hero\">\n<p class=\"cy-kicker\">// system online · sector 7</p>\n<h1 class=\"cy-glitch\" data-text=\"NEON//SIGNAL\">NEON//SIGNAL</h1>\n<p class=\"cy-lead\">Chrome, code and rain on the streets. Jack in and see what the city is broadcasting tonight.</p>\n<p><a href=\"#\" class=\"cy-btn\">Jack in</a> <a href=\"#\" class=\"cy-btn cy-btn-alt\">Read the logs</a></p>\n</section>",
+        css: wc_cy_hero_css!(),
+    },
+    Block { name: "Status bar nav", category: "Cyberpunk", html: "<header class=\"cy-nav\">\n<a href=\"#\" class=\"cy-logo\">N//S</a>\n<nav><a href=\"#\">Home</a><a href=\"#\">Logs</a><a href=\"#\">Gear</a><a href=\"#\">Contact</a></nav>\n<span class=\"cy-status\">● ONLINE</span>\n</header>", css: wc_cy_nav_css!() },
+    Block { name: "Glitch heading", category: "Cyberpunk", html: "<h1 class=\"cy-glitch\" data-text=\"SYSTEM FAILURE\">SYSTEM FAILURE</h1>", css: wc_cy_glitch_css!() },
+    Block { name: "Neon buttons", category: "Cyberpunk", html: "<p><a href=\"#\" class=\"cy-btn\">Connect</a> <a href=\"#\" class=\"cy-btn cy-btn-alt\">Override</a></p>", css: wc_cy_btn_css!() },
+    Block {
+        name: "Terminal window",
+        category: "Cyberpunk",
+        html: "<div class=\"cy-term\">\n<div class=\"cy-term-bar\"><span></span><span></span><span></span><b>root@grid:~</b></div>\n<pre class=\"cy-term-body\">&gt; connect --node sector7\n[ OK ] handshake complete\n[ OK ] 3 new transmissions\n&gt; cat manifesto.txt<span class=\"cy-cursor\">_</span></pre>\n</div>",
+        css: wc_cy_term_css!(),
+    },
+    Block {
+        name: "HUD panel",
+        category: "Cyberpunk",
+        html: "<div class=\"cy-hud\">\n<div class=\"cy-hud-head\"><span>STATUS</span><span>v4.1</span></div>\n<div class=\"cy-meter\"><span>Signal</span><div class=\"cy-bar\"><i style=\"width: 82%\"></i></div></div>\n<div class=\"cy-meter\"><span>Firewall</span><div class=\"cy-bar\"><i style=\"width: 64%\"></i></div></div>\n<div class=\"cy-meter\"><span>Heat</span><div class=\"cy-bar cy-bar-alt\"><i style=\"width: 37%\"></i></div></div>\n</div>",
+        css: wc_cy_hud_css!(),
+    },
+    Block {
+        name: "Data cards",
+        category: "Cyberpunk",
+        html: "<div class=\"cy-cards\">\n<article class=\"cy-card\"><span class=\"cy-card-no\">01</span><h3>Netrunning</h3><p>Slip through the grid without leaving a trace.</p></article>\n<article class=\"cy-card\"><span class=\"cy-card-no\">02</span><h3>Chrome</h3><p>Upgrades, implants and gear from the night market.</p></article>\n<article class=\"cy-card\"><span class=\"cy-card-no\">03</span><h3>Street intel</h3><p>Rumours, leaks and maps nobody else has.</p></article>\n</div>",
+        css: wc_cy_cards_css!(),
+    },
+    Block { name: "News ticker", category: "Cyberpunk", html: "<div class=\"cy-ticker\"><span class=\"cy-ticker-track\">+++ grid outage in sector 4 +++ new chrome shipment at the docks +++ curfew lifted at 03:00 +++ stay off the main channels +++</span></div>", css: wc_cy_ticker_css!() },
+    Block { name: "Neon divider", category: "Cyberpunk", html: "<div class=\"cy-divider\"><i></i><span>// END OF TRANSMISSION //</span><i></i></div>", css: wc_cy_divider_css!() },
+    Block { name: "Data panel", category: "Cyberpunk", html: "<section class=\"cy-panel\">\n<h2>Mission brief</h2>\n<p>Write your story here. Short sentences, hard edges, a little mystery.</p>\n</section>", css: wc_cy_panel_css!() },
+    // Retro web
+    Block {
+        name: "88×31 button wall",
+        category: "Retro",
+        html: "<div class=\"rt-buttons\">\n<a class=\"rt-b88 rt-b88-classic\" href=\"#\" title=\"My site\">MY SITE</a>\n<a class=\"rt-b88 rt-b88-neon\" href=\"#\" title=\"Neon zone\">NEON ZONE</a>\n<a class=\"rt-b88 rt-b88-night\" href=\"#\" title=\"Night owls\">NIGHT OWLS</a>\n<a class=\"rt-b88 rt-b88-candy\" href=\"#\" title=\"Pixel pals\">PIXEL PALS</a>\n</div>",
+        css: wc_buttons_css!(),
+    },
+    Block {
+        name: "88×31 button list",
+        category: "Retro",
+        html: "<ul class=\"rt-buttons rt-buttons-list\">\n<li><a class=\"rt-b88 rt-b88-night\" href=\"#\" title=\"Night owls\">NIGHT OWLS</a> <a class=\"rt-b88-name\" href=\"#\">Night owls</a> <span class=\"rt-b88-note\">pixel art and late-night links</span></li>\n<li><a class=\"rt-b88 rt-b88-candy\" href=\"#\" title=\"Pixel pals\">PIXEL PALS</a> <a class=\"rt-b88-name\" href=\"#\">Pixel pals</a> <span class=\"rt-b88-note\">a webring for tiny sites</span></li>\n</ul>",
+        css: wc_buttons_css!(),
+    },
+    Block { name: "Scrolling text", category: "Retro", html: "<div class=\"rt-marquee\"><span>*** Welcome to my corner of the web! Sign the guestbook before you leave! ***</span></div>", css: wc_rt_marquee_css!() },
+    Block { name: "Under construction", category: "Retro", html: "<div class=\"rt-construction\"><div><strong>UNDER CONSTRUCTION</strong><p>This page is still being built. Check back soon!</p></div></div>", css: wc_rt_construction_css!() },
+    Block { name: "Hit counter", category: "Retro", html: "<p class=\"rt-counter\">You are visitor <span class=\"rt-digits\">0013370</span></p>", css: wc_rt_counter_css!() },
+    Block { name: "Webring", category: "Retro", html: "<nav class=\"rt-webring\">\n<p><strong>This site is part of the Pixel Pals webring</strong></p>\n<p><a href=\"#\">&laquo; Previous</a> | <a href=\"#\">Random</a> | <a href=\"#\">List</a> | <a href=\"#\">Next &raquo;</a></p>\n</nav>", css: wc_rt_webring_css!() },
+    Block {
+        name: "Guestbook",
+        category: "Retro",
+        html: "<section class=\"rt-guestbook\">\n<h2>Sign my guestbook!</h2>\n<form class=\"rt-gb-form\" action=\"#\" method=\"post\">\n<label>Name <input type=\"text\" name=\"name\"></label>\n<label>Homepage <input type=\"url\" name=\"url\" placeholder=\"https://\"></label>\n<label>Message <textarea name=\"message\" rows=\"3\"></textarea></label>\n<button type=\"submit\">Sign it!</button>\n</form>\n<div class=\"rt-gb-entry\"><p class=\"rt-gb-meta\"><b>Pixelfan</b> wrote:</p><p>Cool site!! Love the buttons. Link back to mine?</p></div>\n<div class=\"rt-gb-entry\"><p class=\"rt-gb-meta\"><b>WebWanderer</b> wrote:</p><p>Found you through the webring. Bookmarked!</p></div>\n</section>",
+        css: wc_rt_guestbook_css!(),
+    },
+    Block { name: "Retro window", category: "Retro", html: "<div class=\"rt-window\">\n<div class=\"rt-window-title\"><span>welcome.txt</span><span class=\"rt-window-btns\"><b>_</b><b>□</b><b>×</b></span></div>\n<div class=\"rt-window-body\"><p>Hi! Welcome to my home page. Make yourself at home and have a look around.</p></div>\n</div>", css: wc_rt_window_css!() },
+    Block { name: "Blinkies", category: "Retro", html: "<div class=\"rt-blinkies\"><span class=\"rt-blinkie\">I ♥ the old web</span><span class=\"rt-blinkie rt-blinkie-alt\">powered by coffee</span><span class=\"rt-blinkie\">best viewed at 800×600</span></div>", css: wc_rt_blinkies_css!() },
+    Block {
+        name: "Sidebar layout",
+        category: "Retro",
+        html: "<div class=\"rt-layout\">\n<aside class=\"rt-sidebar\">\n<h3>Navigate</h3>\n<ul><li><a href=\"#\">Home</a></li><li><a href=\"#\">About me</a></li><li><a href=\"#\">My links</a></li><li><a href=\"#\">Guestbook</a></li></ul>\n</aside>\n<main class=\"rt-main\"><h2>Welcome!</h2><p>Put your content here.</p></main>\n</div>",
+        css: wc_rt_layout_css!(),
+    },
+    Block { name: "What's new", category: "Retro", html: "<section class=\"rt-news\"><h3>What's new?</h3><ul>\n<li><b>12/09</b> Added new buttons to my links page!</li>\n<li><b>11/27</b> New background. Do you like it?</li>\n<li><b>11/02</b> Fixed the guestbook (again).</li>\n</ul></section>", css: wc_rt_news_css!() },
+    Block {
+        name: "Link to me",
+        category: "Retro",
+        html: "<div class=\"rt-linkme\">\n<p>Link to me! Copy this code:</p>\n<div class=\"rt-buttons\"><a class=\"rt-b88 rt-b88-neon\" href=\"#\" title=\"My site\">MY SITE</a></div>\n<textarea readonly>&lt;a href=\"https://example.com/\"&gt;&lt;img src=\"https://example.com/img/button.gif\" width=\"88\" height=\"31\" alt=\"My site\"&gt;&lt;/a&gt;</textarea>\n</div>",
+        css: concat!(wc_rt_linkme_css!(), wc_buttons_css!()),
+    },
+    Block { name: "Retro footer", category: "Retro", html: "<footer class=\"rt-footer\"><p>Best viewed in 800×600 with any browser · Made with a text editor and love</p><p>&copy; Your name · <a href=\"mailto:you@example.com\">E-mail me!</a></p></footer>", css: wc_rt_footer_css!() },
 ];
 
 pub struct Template {
@@ -617,5 +687,156 @@ pub const TEMPLATES: &[Template] = &[
 </body>
 </html>
 "##,
+    },
+    Template {
+        name: "Cyberpunk",
+        description: "Neon on black: status bar, glitch hero, ticker, cards, terminal and HUD (Neon Night preset).",
+        html: concat!(
+            r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NEON//SIGNAL</title>
+  <link rel="stylesheet" id="wc-preset-fonts" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;800&amp;family=Share+Tech+Mono&amp;display=swap">
+  <style>
+"##,
+            wc_neon_night_vars!(),
+            "\n",
+            wc_cyber_base!(),
+            wc_cy_page_css!(),
+            wc_cy_nav_css!(),
+            wc_cy_hero_css!(),
+            wc_cy_ticker_css!(),
+            wc_cy_cards_css!(),
+            wc_cy_term_css!(),
+            wc_cy_hud_css!(),
+            wc_cy_divider_css!(),
+            r##"  </style>
+</head>
+<body>
+  <header class="cy-nav">
+    <a href="#" class="cy-logo">N//S</a>
+    <nav><a href="#">Home</a><a href="#">Logs</a><a href="#">Gear</a><a href="#">Contact</a></nav>
+    <span class="cy-status">● ONLINE</span>
+  </header>
+  <section class="cy-hero">
+    <p class="cy-kicker">// system online · sector 7</p>
+    <h1 class="cy-glitch" data-text="NEON//SIGNAL">NEON//SIGNAL</h1>
+    <p class="cy-lead">Chrome, code and rain on the streets. Jack in and see what the city is broadcasting tonight.</p>
+    <p><a href="#" class="cy-btn">Jack in</a> <a href="#" class="cy-btn cy-btn-alt">Read the logs</a></p>
+  </section>
+  <div class="cy-ticker"><span class="cy-ticker-track">+++ grid outage in sector 4 +++ new chrome shipment at the docks +++ curfew lifted at 03:00 +++ stay off the main channels +++</span></div>
+  <main class="cy-wrap">
+    <div class="cy-cards">
+      <article class="cy-card"><span class="cy-card-no">01</span><h3>Netrunning</h3><p>Slip through the grid without leaving a trace.</p></article>
+      <article class="cy-card"><span class="cy-card-no">02</span><h3>Chrome</h3><p>Upgrades, implants and gear from the night market.</p></article>
+      <article class="cy-card"><span class="cy-card-no">03</span><h3>Street intel</h3><p>Rumours, leaks and maps nobody else has.</p></article>
+    </div>
+    <div class="cy-divider"><i></i><span>// INCOMING //</span><i></i></div>
+    <div class="cy-split">
+      <div class="cy-term">
+        <div class="cy-term-bar"><span></span><span></span><span></span><b>root@grid:~</b></div>
+        <pre class="cy-term-body">&gt; connect --node sector7
+[ OK ] handshake complete
+[ OK ] 3 new transmissions
+&gt; cat manifesto.txt<span class="cy-cursor">_</span></pre>
+      </div>
+      <div>
+        <h2>Who we are</h2>
+        <p>A collective of coders, tinkerers and night owls. We build things the city does not want you to see.</p>
+        <div class="cy-hud">
+          <div class="cy-hud-head"><span>STATUS</span><span>v4.1</span></div>
+          <div class="cy-meter"><span>Signal</span><div class="cy-bar"><i style="width: 82%"></i></div></div>
+          <div class="cy-meter"><span>Firewall</span><div class="cy-bar"><i style="width: 64%"></i></div></div>
+          <div class="cy-meter"><span>Heat</span><div class="cy-bar cy-bar-alt"><i style="width: 37%"></i></div></div>
+        </div>
+      </div>
+    </div>
+  </main>
+  <footer class="cy-footer">// END OF TRANSMISSION // &copy; YOUR NAME</footer>
+</body>
+</html>
+"##
+        ),
+    },
+    Template {
+        name: "Retro homepage",
+        description: "A late-90s home page: marquee, sidebar, guestbook link, webring, hit counter and an 88×31 button wall.",
+        html: concat!(
+            r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My Homepage</title>
+  <link rel="stylesheet" id="wc-preset-fonts" href="https://fonts.googleapis.com/css2?family=Comic+Neue:wght@700&amp;display=swap">
+  <style>
+"##,
+            wc_homestead_vars!(),
+            "\n",
+            wc_retro_base!(),
+            ".rt-title {\n  margin: 12px 0;\n  text-align: center;\n}\n",
+            wc_rt_marquee_css!(),
+            wc_rt_layout_css!(),
+            wc_rt_window_css!(),
+            wc_rt_news_css!(),
+            wc_rt_construction_css!(),
+            wc_buttons_css!(),
+            wc_rt_linkme_css!(),
+            wc_rt_webring_css!(),
+            wc_rt_counter_css!(),
+            wc_rt_blinkies_css!(),
+            wc_rt_footer_css!(),
+            r##"  </style>
+</head>
+<body>
+  <h1 class="rt-title">~*~ Welcome to My Homepage ~*~</h1>
+  <div class="rt-marquee"><span>*** Thanks for stopping by! Don't forget to sign my guestbook! ***</span></div>
+  <div class="rt-layout">
+    <aside class="rt-sidebar">
+      <h3>Navigate</h3>
+      <ul><li><a href="#">Home</a></li><li><a href="#">About me</a></li><li><a href="#">My links</a></li><li><a href="#">Guestbook</a></li></ul>
+      <h3>Friends</h3>
+      <div class="rt-buttons">
+        <a class="rt-b88 rt-b88-night" href="#" title="Night owls">NIGHT OWLS</a>
+        <a class="rt-b88 rt-b88-candy" href="#" title="Pixel pals">PIXEL PALS</a>
+      </div>
+    </aside>
+    <main class="rt-main">
+      <div class="rt-window">
+        <div class="rt-window-title"><span>welcome.txt</span><span class="rt-window-btns"><b>_</b><b>□</b><b>×</b></span></div>
+        <div class="rt-window-body"><p>Hi! Welcome to my home page. Here you will find my drawings, my favourite links and a guestbook. Make yourself at home!</p></div>
+      </div>
+      <section class="rt-news"><h3>What's new?</h3><ul>
+        <li><b>12/09</b> Added new buttons to my links page!</li>
+        <li><b>11/27</b> New background. Do you like it?</li>
+        <li><b>11/02</b> Fixed the guestbook (again).</li>
+      </ul></section>
+      <div class="rt-construction"><div><strong>UNDER CONSTRUCTION</strong><p>The art gallery is still being built. Check back soon!</p></div></div>
+      <h2>Cool sites</h2>
+      <div class="rt-buttons">
+        <a class="rt-b88 rt-b88-classic" href="#" title="My site">MY SITE</a>
+        <a class="rt-b88 rt-b88-neon" href="#" title="Neon zone">NEON ZONE</a>
+        <a class="rt-b88 rt-b88-night" href="#" title="Night owls">NIGHT OWLS</a>
+        <a class="rt-b88 rt-b88-candy" href="#" title="Pixel pals">PIXEL PALS</a>
+      </div>
+      <div class="rt-linkme">
+        <p>Link to me! Copy this code:</p>
+        <textarea readonly>&lt;a href="https://example.com/"&gt;&lt;img src="https://example.com/img/button.gif" width="88" height="31" alt="My site"&gt;&lt;/a&gt;</textarea>
+      </div>
+    </main>
+  </div>
+  <nav class="rt-webring">
+    <p><strong>This site is part of the Pixel Pals webring</strong></p>
+    <p><a href="#">&laquo; Previous</a> | <a href="#">Random</a> | <a href="#">List</a> | <a href="#">Next &raquo;</a></p>
+  </nav>
+  <p class="rt-counter">You are visitor <span class="rt-digits">0013370</span></p>
+  <div class="rt-blinkies" style="justify-content: center"><span class="rt-blinkie">I ♥ the old web</span><span class="rt-blinkie rt-blinkie-alt">powered by coffee</span><span class="rt-blinkie">best viewed at 800×600</span></div>
+  <footer class="rt-footer"><p>Best viewed in 800×600 with any browser · Made with a text editor and love</p><p>&copy; Your name · <a href="mailto:you@example.com">E-mail me!</a></p></footer>
+</body>
+</html>
+"##
+        ),
     },
 ];

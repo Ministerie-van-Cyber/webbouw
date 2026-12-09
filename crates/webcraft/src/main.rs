@@ -3,10 +3,12 @@
 //! Usage: `webcraft [options] [page.html | site-folder]…` (see `webcraft --help`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![recursion_limit = "512"]
 
 mod ai;
 mod app;
 mod assets;
+mod buttons88;
 mod components_ui;
 mod highlight;
 mod icon;

@@ -251,6 +251,7 @@ pub struct WebCraftApp {
     pub ai: crate::ai::AiPanel,
     pub tools: crate::tools::ToolsState,
     pub components: crate::components_ui::ComponentsState,
+    pub buttons88: crate::buttons88::Buttons88State,
     pub assets: crate::assets::AssetsState,
     pub publish: crate::publish::PublishState,
     /// The visible part of the page on the canvas (screen points), for screenshots.
@@ -320,6 +321,7 @@ impl WebCraftApp {
             ai: crate::ai::AiPanel::new(ai_settings),
             tools: Default::default(),
             components: Default::default(),
+            buttons88: Default::default(),
             assets: Default::default(),
             publish: crate::publish::PublishState::new(cc.storage.and_then(|s| eframe::get_value(s, "publish")).unwrap_or_default()),
             canvas_rect: None,
@@ -844,29 +846,25 @@ impl WebCraftApp {
     }
 
     /// Adds rules whose selectors don't exist yet in any of the page's stylesheets.
-    fn add_missing_css(&mut self, css_src: &str) {
-        let block_sheet = css::parse_stylesheet(css_src);
+    /// Adds the rules (and keyframes / media rules) of a snippet that the page does not have yet.
+    pub fn add_missing_css(&mut self, css_src: &str) {
         let existing: HashSet<String> = self
             .page()
             .sheets()
             .iter()
-            .flat_map(|s| s.sheet.rules().into_iter().map(|(_, _, r)| r.selector.clone()).collect::<Vec<_>>())
+            .flat_map(|s| s.sheet.rules().into_iter().filter(|(_, m, _)| m.is_none()).map(|(_, _, r)| r.selector.clone()).collect::<Vec<_>>())
             .collect();
-        let missing: Vec<css::Rule> = block_sheet
-            .rules()
-            .into_iter()
-            .filter(|(_, m, r)| m.is_none() && !existing.contains(&r.selector))
-            .map(|(_, _, r)| r.clone())
-            .collect();
-        if missing.is_empty() {
+        let mut add = css::parse_stylesheet(css_src);
+        add.items.retain(|i| !matches!(i, css::Item::Rule(r) if existing.contains(&r.selector)));
+        if add.items.is_empty() {
             return;
         }
+        let src = add.to_css();
         let target = self.default_sheet();
-        self.page().edit_sheet(target, |s| {
-            for r in missing {
-                s.add_rule(r, None);
-            }
-        });
+        let Some(mut sheet) = self.page().sheets().iter().find(|s| s.source == target).map(|s| s.sheet.clone()) else { return };
+        if webcraft_core::presets::merge_css(&mut sheet, &src, false) {
+            self.page().edit_sheet(target, |s| *s = sheet);
+        }
     }
 
     /// The stylesheet new rules go into: the last local external sheet, else the last `<style>`.
@@ -1371,6 +1369,13 @@ impl WebCraftApp {
                 }
                 ui.separator();
                 ui.add_enabled_ui(has_page, |ui| {
+                    ui.menu_button("Style presets", |ui| self.style_presets_menu(ui));
+                    if ui.button("88×31 buttons…").on_hover_text("Place a wall or list of 88×31 link buttons").clicked() {
+                        let sel = self.selected();
+                        let root = sel.and_then(|n| webcraft_core::presets::buttons_root(&self.ps_ref().page.doc, n));
+                        self.open_buttons88(root);
+                        ui.close_menu();
+                    }
                     ui.menu_button("Frameworks", |ui| {
                         for fw in [Framework::Bootstrap, Framework::Tailwind] {
                             let linked = has_page && frameworks::uses(&self.ps_ref().page.doc, fw);
@@ -1552,6 +1557,7 @@ impl WebCraftApp {
         self.save_block_dialog(ctx);
         self.create_component_dialog(ctx);
         self.components_window(ctx);
+        self.buttons88_window(ctx);
         self.publish_window(ctx);
         self.project_dialog(ctx);
         self.mcp_window(ctx);

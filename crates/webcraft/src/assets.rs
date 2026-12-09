@@ -148,7 +148,7 @@ fn size_text(b: u64) -> String {
 }
 
 /// A file name in `dir` that does not exist yet ("photo.jpg", "photo-2.jpg", …).
-fn free_name(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_name(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
     if !p.exists() {
         return p;
