@@ -20,18 +20,24 @@ impl WebCraftApp {
     pub fn ensure_layout(&mut self, ctx: &egui::Context) -> Arc<Layout> {
         let (vw, vh) = self.viewport();
         let zoom = self.zoom;
+        self.layout_at(ctx, (vw, vh), zoom, false)
+    }
+
+    /// Lays the active page out at a viewport size and zoom; `side` selects the side view's cache.
+    pub fn layout_at(&mut self, ctx: &egui::Context, (vw, vh): (f32, f32), zoom: f32, side: bool) -> Arc<Layout> {
         let key = LayoutKey {
             revision: self.ps_ref().page.revision(),
-            viewport: self.viewport_key(),
+            viewport: (vw as u32, vh as u32),
             zoom: zoom.to_bits(),
             images: self.images.generation,
         };
-        if let Some((k, l)) = &self.ps_ref().layout {
+        let cached = if side { &self.ps_ref().layout2 } else { &self.ps_ref().layout };
+        if let Some((k, l)) = cached {
             if k.revision == key.revision && k.viewport == key.viewport && k.zoom == key.zoom && k.images == key.images {
                 return l.clone();
             }
         }
-        let styles = self.computed_styles();
+        let styles = self.styles_at((vw, vh));
         let mut scaled = (*styles).clone();
         for s in scaled.values_mut() {
             scale_style(s, zoom);
@@ -43,8 +49,179 @@ impl WebCraftApp {
         let doc = &self.pages[self.active].page.doc;
         let layout = Arc::new(ctx.fonts(|f| layout_document(doc, &scaled, f, images, &params)));
         let key = LayoutKey { images: self.images.generation, ..key };
-        self.ps().layout = Some((key, layout.clone()));
+        if side {
+            self.ps().layout2 = Some((key, layout.clone()));
+        } else {
+            self.ps().layout = Some((key, layout.clone()));
+        }
         layout
+    }
+
+    pub fn canvas_ui(&mut self, ui: &mut Ui) {
+        self.breakpoint_bar(ui);
+        let Some(w2) = self.split_width else {
+            self.main_canvas(ui);
+            return;
+        };
+        let full = ui.available_rect_before_wrap();
+        let pane = (w2 * 0.9 + 60.0).min(full.width() * 0.4).max(240.0).min(full.width() - 200.0).max(120.0);
+        let left = Rect::from_min_max(full.min, pos2(full.max.x - pane - 3.0, full.max.y));
+        let right = Rect::from_min_max(pos2(full.max.x - pane, full.min.y), full.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+            ui.set_clip_rect(left.intersect(ui.clip_rect()));
+            self.main_canvas(ui)
+        });
+        ui.painter().vline(full.max.x - pane - 1.5, full.y_range(), ui.visuals().widgets.noninteractive.bg_stroke);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+            ui.set_clip_rect(right.intersect(ui.clip_rect()));
+            self.side_view(ui, w2)
+        });
+    }
+
+    /// The active page's breakpoints (cached per revision).
+    pub fn page_breakpoints(&mut self) -> Vec<webcraft_core::css::Breakpoint> {
+        let rev = self.ps_ref().page.revision();
+        if let Some((r, i, b)) = &self.breakpoints {
+            if *r == rev && *i == self.active {
+                return b.clone();
+            }
+        }
+        let b = webcraft_core::css::breakpoints(self.page().sheets().iter().map(|s| &s.sheet));
+        self.breakpoints = Some((rev, self.active, b.clone()));
+        b
+    }
+
+    /// Shows the canvas at `width` (switching to a custom width).
+    pub fn set_canvas_width(&mut self, width: f32) {
+        let w = width.clamp(240.0, 2560.0).round();
+        self.custom_width = w;
+        self.device = crate::app::Device { name: "Custom", icon: "↔", width: w, height: 800.0 };
+    }
+
+    /// The strip above the canvas: the page's breakpoints and the side view switch.
+    fn breakpoint_bar(&mut self, ui: &mut Ui) {
+        let bps = self.page_breakpoints();
+        let (vw, vh) = self.viewport();
+        let mut set_width = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(egui::RichText::new("Breakpoints").small().weak());
+            if bps.is_empty() {
+                ui.label(egui::RichText::new("none – add rules “only when” a width applies in the Style panel").small().weak());
+            }
+            for b in &bps {
+                let query = if b.min { format!("(min-width: {}px)", b.px) } else { format!("(max-width: {}px)", b.px) };
+                let active = webcraft_core::css::media_matches(&query, vw, vh);
+                let text = if b.min { format!("≥{}", b.px) } else { format!("≤{}", b.px) };
+                let resp = ui
+                    .selectable_label(active, egui::RichText::new(text).small())
+                    .on_hover_text(format!("{query}\n{} rule{} · click to view the page at this width", b.rules, if b.rules == 1 { "" } else { "s" }));
+                if resp.clicked() {
+                    // Just inside the range the query covers.
+                    set_width = Some(b.px.floor());
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut on = self.split_width.is_some();
+                if ui.toggle_value(&mut on, egui::RichText::new("Side view").small()).on_hover_text("Show the page at a second width next to the canvas").changed() {
+                    self.split_width = if on { Some(if vw > 500.0 { 375.0 } else { 1280.0 }) } else { None };
+                }
+            });
+        });
+        if let Some(w) = set_width {
+            self.set_canvas_width(w);
+        }
+    }
+
+    /// A second, smaller view of the page at another width: hover and click to select.
+    fn side_view(&mut self, ui: &mut Ui, width: f32) {
+        let ctx = ui.ctx().clone();
+        let height = crate::app::DEVICES.iter().find(|d| d.width == width).map_or(800.0, |d| d.height);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("side_width")
+                .selected_text(egui::RichText::new(format!("{width}px")).small())
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for d in crate::app::DEVICES {
+                        if ui.selectable_label(d.width == width, format!("{} {} ({}px)", d.icon, d.name, d.width)).clicked() {
+                            self.split_width = Some(d.width);
+                        }
+                    }
+                    for b in self.page_breakpoints() {
+                        let w = b.px.floor();
+                        if ui.selectable_label(w == width, format!("Breakpoint {w}px")).clicked() {
+                            self.split_width = Some(w);
+                        }
+                    }
+                });
+            let name = crate::app::DEVICES.iter().find(|d| d.width == width).map_or("Custom", |d| d.name);
+            ui.label(egui::RichText::new(name).small().weak());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("×").on_hover_text("Close the side view").clicked() {
+                    self.split_width = None;
+                }
+            });
+        });
+        let zoom = ((ui.available_width() - 32.0) / width).clamp(0.15, 1.0);
+        let zoom = (zoom * 100.0).floor() / 100.0;
+        let layout = self.layout_at(&ctx, (width, height), zoom, true);
+        let sel = self.selected();
+        let scroll_to = if sel != self.split_seen {
+            self.split_seen = sel;
+            sel.and_then(|s| layout.box_of(s).map(|b| b.rect))
+        } else {
+            None
+        };
+        let margin = 16.0;
+        egui::ScrollArea::both().auto_shrink([false, false]).id_salt(("canvas2", self.active)).show(ui, |ui| {
+            let avail = ui.available_size();
+            let page_size = layout.size;
+            let total = vec2((page_size.x + 2.0 * margin).max(avail.x), (page_size.y + 2.0 * margin).max(avail.y));
+            let (rect, response) = ui.allocate_exact_size(total, Sense::click());
+            let origin = pos2(rect.min.x + ((total.x - page_size.x) / 2.0).max(margin), rect.min.y + margin);
+            let page_rect = Rect::from_min_size(origin, page_size);
+            if let Some(r) = scroll_to {
+                ui.scroll_to_rect(r.translate(origin.to_vec2()), Some(egui::Align::Center));
+            }
+            let painter = ui.painter_at(rect);
+            painter.add(egui::epaint::Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(60) }.as_shape(page_rect, 0.0));
+            painter.rect_filled(page_rect, 0.0, layout.page_bg);
+            let page_painter = painter.with_clip_rect(page_rect.intersect(painter.clip_rect()));
+            paint_layout(&page_painter, &layout, origin.to_vec2(), &mut self.images);
+            let to_page = |p: Pos2| pos2(p.x - origin.x, p.y - origin.y);
+            let to_screen = |r: Rect| r.translate(origin.to_vec2());
+            let pointer = ctx.pointer_hover_pos().filter(|p| rect.contains(*p) && ui.clip_rect().contains(*p));
+            let hovered = pointer.and_then(|p| layout.hit(to_page(p))).map(|h| h.node);
+            if let Some(h) = hovered {
+                self.ps().hovered = Some(h);
+            }
+            // Show what the main canvas hovers too.
+            if let Some(h) = self.ps_ref().hovered.filter(|h| Some(*h) != sel) {
+                if let Some(b) = layout.box_of(h) {
+                    page_painter.rect_stroke(to_screen(b.rect), 0.0, Stroke::new(1.0_f32, HOVER), StrokeKind::Outside);
+                }
+            }
+            if let Some(b) = sel.and_then(|s| layout.box_of(s)) {
+                let r = to_screen(b.rect);
+                page_painter.rect_stroke(r, 0.0, Stroke::new(2.0_f32, ACCENT), StrokeKind::Outside);
+                badge(&painter, r, &format!("{}×{}", (b.rect.width() / zoom).round(), (b.rect.height() / zoom).round()), ACCENT);
+            } else if let Some(s) = sel {
+                if self.ps_ref().page.doc.exists(s) {
+                    painter.text(page_rect.center_top() + vec2(0.0, 8.0), Align2::CENTER_TOP, "selection hidden at this width", FontId::proportional(11.0), ui.visuals().weak_text_color());
+                }
+            }
+            if response.clicked() {
+                if let Some(p) = response.interact_pointer_pos() {
+                    let hit = layout.hit(to_page(p)).map(|h| h.node);
+                    if self.inline_edit.is_some() {
+                        self.commit_inline_edit();
+                    }
+                    self.select(hit);
+                    self.split_seen = hit;
+                    self.ps().scroll_to_selection = true;
+                }
+            }
+        });
     }
 
     /// Computes where a dragged element would land.
@@ -96,7 +273,7 @@ impl WebCraftApp {
         Some((node, pos, rect))
     }
 
-    pub fn canvas_ui(&mut self, ui: &mut Ui) {
+    fn main_canvas(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let (vw, _vh) = self.viewport();
         if self.fit {
@@ -148,6 +325,30 @@ impl WebCraftApp {
 
             let to_page = |p: Pos2| pos2(p.x - origin.x, p.y - origin.y);
             let to_screen = |r: Rect| r.translate(origin.to_vec2());
+
+            // Width handle on the right edge of the page.
+            let handle = Rect::from_center_size(pos2(page_rect.max.x + 7.0, page_rect.min.y + 60.0), vec2(10.0, 44.0));
+            let hresp = ui.interact(handle, ui.id().with("width_handle"), Sense::drag());
+            let hcol = if hresp.hovered() || hresp.dragged() { ACCENT } else { ui.visuals().weak_text_color() };
+            painter.rect_filled(handle.shrink2(vec2(2.0, 0.0)), 3.0, hcol.gamma_multiply(0.6));
+            for dy in [-6.0, 0.0, 6.0] {
+                painter.hline(handle.x_range().shrink(3.0), handle.center().y + dy, Stroke::new(1.0_f32, Color32::from_white_alpha(160)));
+            }
+            if hresp.hovered() || hresp.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let hresp = hresp.on_hover_text("Drag to change the page width");
+            if hresp.drag_started() {
+                self.fit = false;
+            }
+            if hresp.dragged() {
+                // The page is centred, so both edges move.
+                let w = vw + hresp.drag_delta().x * 2.0 / self.zoom;
+                self.set_canvas_width(w);
+            }
+            if hresp.dragged() || hresp.hovered() {
+                painter.text(handle.center_bottom() + vec2(0.0, 4.0), Align2::CENTER_TOP, format!("{vw}px"), FontId::proportional(11.0), ACCENT);
+            }
 
             if self.show_outlines {
                 for b in &layout.boxes {

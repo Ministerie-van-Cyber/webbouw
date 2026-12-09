@@ -110,8 +110,10 @@ pub struct PageState {
     pub hovered: Option<NodeId>,
     pub expanded: HashSet<NodeId>,
     pub layout: Option<(LayoutKey, Arc<Layout>)>,
-    /// Unscaled computed styles (for the inspector).
-    pub styles: Option<(u64, (u32, u32), Arc<HashMap<NodeId, ComputedStyle>>)>,
+    /// Layout of the side view, when it is open.
+    pub layout2: Option<(LayoutKey, Arc<Layout>)>,
+    /// Unscaled computed styles per viewport (main view first; a few are kept).
+    pub styles: Vec<(u64, (u32, u32), Arc<HashMap<NodeId, ComputedStyle>>)>,
     pub matched: Option<((u64, Option<NodeId>, (u32, u32)), Vec<MatchedRule>)>,
     pub scroll_to_selection: bool,
     pub scroll_to_selection_tree: bool,
@@ -132,7 +134,8 @@ impl PageState {
             hovered: None,
             expanded,
             layout: None,
-            styles: None,
+            layout2: None,
+            styles: Vec::new(),
             matched: None,
             scroll_to_selection: false,
             scroll_to_selection_tree: false,
@@ -195,6 +198,12 @@ pub struct WebCraftApp {
     pub project_files: Vec<PathBuf>,
     pub device: Device,
     pub custom_width: f32,
+    /// Width of the second view next to the canvas, when open.
+    pub split_width: Option<f32>,
+    /// Selection the side view last scrolled to.
+    pub split_seen: Option<NodeId>,
+    /// Breakpoints of the active page: (revision, page index, list).
+    pub breakpoints: Option<(u64, usize, Vec<webcraft_core::css::Breakpoint>)>,
     pub zoom: f32,
     pub fit: bool,
     pub left_tab: LeftTab,
@@ -257,6 +266,9 @@ impl WebCraftApp {
             project_files: Vec::new(),
             device: DEVICES[0],
             custom_width: 1280.0,
+            split_width: None,
+            split_seen: None,
+            breakpoints: None,
             zoom: 1.0,
             fit: true,
             left_tab: LeftTab::Library,
@@ -355,21 +367,22 @@ impl WebCraftApp {
         self.status = Some((s.into(), Instant::now()));
     }
 
-    /// Unscaled computed styles for the active page (cached).
-    pub fn computed_styles(&mut self) -> Arc<HashMap<NodeId, ComputedStyle>> {
-        let vp = self.viewport();
-        let vk = self.viewport_key();
+    /// Unscaled computed styles of the active page at a viewport size (cached).
+    pub fn styles_at(&mut self, vp: (f32, f32)) -> Arc<HashMap<NodeId, ComputedStyle>> {
+        let vk = (vp.0 as u32, vp.1 as u32);
         let ps = self.ps();
         let rev = ps.page.revision();
-        if let Some((r, v, s)) = &ps.styles {
-            if *r == rev && *v == vk {
-                return s.clone();
-            }
+        ps.styles.retain(|(r, _, _)| *r == rev);
+        if let Some((_, _, s)) = ps.styles.iter().find(|(_, v, _)| *v == vk) {
+            return s.clone();
         }
         let sheets: Vec<css::Stylesheet> = ps.page.sheets().iter().map(|s| s.sheet.clone()).collect();
         let refs: Vec<&css::Stylesheet> = sheets.iter().collect();
         let styles = Arc::new(style::compute_styles(&ps.page.doc, &refs, vp).map);
-        ps.styles = Some((rev, vk, styles.clone()));
+        if ps.styles.len() >= 4 {
+            ps.styles.remove(0);
+        }
+        ps.styles.push((rev, vk, styles.clone()));
         styles
     }
 

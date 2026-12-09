@@ -361,6 +361,7 @@ impl WebCraftApp {
             Ok(()) => {
                 ps.selected = sel_path.and_then(|p| ps.page.doc.node_at_path(&p)).filter(|n| ps.page.doc.is_element(*n));
                 ps.layout = None;
+                ps.layout2 = None;
                 if let Some(p) = &ps.page.path {
                     self.tools.conflicts.remove(p);
                 }

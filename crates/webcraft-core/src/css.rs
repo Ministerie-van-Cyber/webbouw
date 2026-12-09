@@ -761,6 +761,45 @@ pub fn media_matches(query: &str, width: f32, height: f32) -> bool {
     })
 }
 
+/// A width at which media queries of a stylesheet switch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Breakpoint {
+    /// The width in px where the layout changes.
+    pub px: f32,
+    /// `min-width` (applies from `px` up) or `max-width` (up to `px`).
+    pub min: bool,
+    /// How many rules depend on it.
+    pub rules: usize,
+}
+
+/// Width breakpoints used by `@media` blocks of the given sheets, sorted by width.
+pub fn breakpoints<'a>(sheets: impl IntoIterator<Item = &'a Stylesheet>) -> Vec<Breakpoint> {
+    let mut out: Vec<Breakpoint> = Vec::new();
+    for sheet in sheets {
+        for item in &sheet.items {
+            let Item::Media { query, rules } = item else { continue };
+            let q = query.to_ascii_lowercase();
+            for (feat, min) in [("min-width", true), ("max-width", false)] {
+                let mut rest = q.as_str();
+                while let Some(i) = rest.find(feat) {
+                    rest = &rest[i + feat.len()..];
+                    let val = rest.trim_start().strip_prefix(':').unwrap_or("");
+                    let end = val.find(')').unwrap_or(val.len());
+                    if let Some(px) = parse_media_length(&val[..end]) {
+                        let px = (px * 100.0).round() / 100.0;
+                        match out.iter_mut().find(|b| b.px == px && b.min == min) {
+                            Some(b) => b.rules += rules.len(),
+                            None => out.push(Breakpoint { px, min, rules: rules.len() }),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.px.total_cmp(&b.px).then(a.min.cmp(&b.min)));
+    out
+}
+
 fn parse_media_length(v: &str) -> Option<f32> {
     let v = v.trim();
     if let Some(n) = v.strip_suffix("px") {
@@ -791,6 +830,15 @@ mod tests {
         let out = sheet.to_css();
         assert_eq!(parse_stylesheet(&out), sheet);
         assert!(out.contains("@keyframes spin"));
+    }
+
+    #[test]
+    fn finds_breakpoints() {
+        let s = parse_stylesheet("@media (min-width: 768px) { .a{x:1} .b{x:1} } @media screen and (max-width: 767.98px) { .c{x:1} } @media (min-width: 48em) { .d{x:1} } @media print { .e{x:1} }");
+        let b = breakpoints([&s]);
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert_eq!((b[0].px, b[0].min, b[0].rules), (767.98, false, 1));
+        assert_eq!((b[1].px, b[1].min, b[1].rules), (768.0, true, 3));
     }
 
     #[test]
