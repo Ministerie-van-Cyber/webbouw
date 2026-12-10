@@ -56,6 +56,8 @@ pub const PRESETS: &[Preset] = &[
   --wc-accent2: #ffe600;
   --wc-font: "VT323", "Courier New", monospace;
   --wc-display: "VT323", "Courier New", monospace;
+  --wc-scanlines: 0.18;
+  --wc-vignette: 0.65;
 }"#,
         base: CYBER_BASE,
         extra: "body {\n  font-size: 20px;\n}",
@@ -75,6 +77,8 @@ pub const PRESETS: &[Preset] = &[
   --wc-accent2: #ff2a4f;
   --wc-font: "Share Tech Mono", "Courier New", monospace;
   --wc-display: "Orbitron", "Share Tech Mono", monospace;
+  --wc-scanlines: 0.18;
+  --wc-vignette: 0.65;
 }"#,
         base: CYBER_BASE,
         extra: "",
@@ -333,6 +337,57 @@ pub fn detect(sheet: &Stylesheet) -> Option<&'static Preset> {
     })
 }
 
+/// Strength of the CRT screen of the Cyberpunk presets (`--wc-scanlines`, `--wc-vignette`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crt {
+    /// Darkness of each scanline, 0 (off) to 1.
+    pub scanlines: f32,
+    /// Darkness of the corners, 0 (off) to 1.
+    pub vignette: f32,
+}
+
+impl Crt {
+    pub const DEFAULT: Crt = Crt { scanlines: 0.18, vignette: 0.65 };
+    pub const OFF: Crt = Crt { scanlines: 0.0, vignette: 0.0 };
+
+    pub fn is_on(&self) -> bool {
+        self.scanlines > 0.0 || self.vignette > 0.0
+    }
+}
+
+const CRT_CSS: &str = wc_cyber_crt!();
+
+fn fmt_amount(v: f32) -> String {
+    let s = format!("{:.2}", v.clamp(0.0, 1.0));
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() { "0".into() } else { s.to_string() }
+}
+
+/// The CRT strength a stylesheet sets, if it holds a Cyberpunk preset. Pages made with an
+/// older version that have the scanlines but not the variables report the default.
+pub fn crt(sheet: &Stylesheet) -> Option<Crt> {
+    if detect(sheet)?.group != "Cyberpunk" {
+        return None;
+    }
+    let root = sheet.rules().into_iter().find(|(_, m, r)| m.is_none() && norm(&r.selector) == ":root").map(|(_, _, r)| r)?;
+    let num = |k: &str, d: f32| root.get(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(d);
+    Some(Crt { scanlines: num("--wc-scanlines", Crt::DEFAULT.scanlines), vignette: num("--wc-vignette", Crt::DEFAULT.vignette) })
+}
+
+/// Sets the CRT strength (`Crt::OFF` turns it off) and brings the CRT layer up to date.
+/// Only does something on a sheet that holds a Cyberpunk preset; returns whether it did.
+pub fn set_crt(sheet: &mut Stylesheet, value: Crt) -> bool {
+    if crt(sheet).is_none() {
+        return false;
+    }
+    merge_css(sheet, CRT_CSS, true);
+    let root = sheet.rules().into_iter().find(|(_, m, r)| m.is_none() && norm(&r.selector) == ":root").map(|(rr, _, _)| rr);
+    let Some(target) = root.and_then(|rr| sheet.rule_mut(rr)) else { return false };
+    target.set("--wc-scanlines", &fmt_amount(value.scanlines));
+    target.set("--wc-vignette", &fmt_amount(value.vignette));
+    true
+}
+
 /// Points the page's preset font `<link>` at the preset's web fonts (or removes it).
 /// The caller checkpoints first. Returns whether the document changed.
 pub fn set_fonts_link(page: &mut crate::page::Page, preset: &Preset) -> bool {
@@ -573,6 +628,38 @@ pub fn parse_buttons(doc: &Document, root: NodeId) -> ButtonSet {
 mod tests {
     use super::*;
     use crate::html::parse_document;
+
+    #[test]
+    fn crt_strength_can_be_read_set_and_turned_off() {
+        let mut sheet = css::parse_stylesheet("p { color: red; }");
+        assert_eq!(crt(&sheet), None);
+        assert!(!set_crt(&mut sheet, Crt::OFF), "no cyberpunk preset, nothing to set");
+        apply_to_sheet(&mut sheet, find("Blade Amber").unwrap());
+        assert_eq!(crt(&sheet), Some(Crt::DEFAULT));
+        let css = sheet.to_css();
+        assert!(css.contains("var(--wc-scanlines, 0.18)") && css.contains("var(--wc-vignette, 0.65)") && css.contains("mix-blend-mode: multiply"), "{css}");
+        assert!(set_crt(&mut sheet, Crt { scanlines: 0.3, vignette: 0.5 }));
+        assert_eq!(crt(&sheet), Some(Crt { scanlines: 0.3, vignette: 0.5 }));
+        assert!(set_crt(&mut sheet, Crt::OFF));
+        assert!(!crt(&sheet).unwrap().is_on());
+        assert!(sheet.to_css().contains("--wc-scanlines: 0;"));
+        // Still the same preset, and switching keeps the page clean.
+        assert_eq!(detect(&sheet).map(|p| p.name), Some("Blade Amber"));
+        apply_to_sheet(&mut sheet, find("Desktop 95").unwrap());
+        assert_eq!(crt(&sheet), None);
+        assert!(!sheet.to_css().contains("--wc-scanlines"), "{}", sheet.to_css());
+    }
+
+    #[test]
+    fn old_pages_get_the_new_crt_layer() {
+        // What the presets wrote before the CRT strength existed.
+        let old = format!("{}\nbody::before {{ content: \"\"; position: fixed; inset: 0; z-index: 1000; background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.18) 0px, rgba(0, 0, 0, 0.18) 1px, transparent 1px, transparent 3px); }}", wc_neon_night_vars!().replace("  --wc-scanlines: 0.18;\n  --wc-vignette: 0.65;\n", ""));
+        let mut sheet = css::parse_stylesheet(&old);
+        assert_eq!(crt(&sheet), Some(Crt::DEFAULT));
+        assert!(set_crt(&mut sheet, Crt { scanlines: 0.1, vignette: 0.8 }));
+        let css = sheet.to_css();
+        assert!(css.contains("radial-gradient") && css.contains("--wc-vignette: 0.8;") && css.contains("--wc-scanlines: 0.1;"), "{css}");
+    }
 
     #[test]
     fn presets_parse_and_switch_cleanly() {

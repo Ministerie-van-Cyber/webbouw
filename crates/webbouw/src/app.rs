@@ -1834,6 +1834,10 @@ impl WebbouwApp {
 
 /// Replaces an element's children with parsed HTML.
 pub fn set_inner_html(page: &mut Page, id: NodeId, src: &str) {
+    // Glitch headings show copies of their text from `data-text`: keep it in step when it
+    // matched the old text.
+    let old_text = page.doc.text_content(id);
+    let synced = page.doc.element(id).and_then(|e| e.attr("data-text")).is_some_and(|t| t.trim() == old_text.trim());
     for c in page.doc.children(id).to_vec() {
         page.doc.remove(c);
     }
@@ -1841,6 +1845,12 @@ pub fn set_inner_html(page: &mut Page, id: NodeId, src: &str) {
     for c in frag.children(frag.root()).to_vec() {
         let n = page.doc.import_subtree(&frag, c);
         page.doc.append(id, n);
+    }
+    if synced {
+        let text = page.doc.text_content(id);
+        if let Some(el) = page.doc.element_mut(id) {
+            el.set_attr("data-text", text.trim());
+        }
     }
 }
 
@@ -2015,5 +2025,22 @@ pub fn mbtn(text: &str) -> egui::Button<'static> {
     match text.split_once('\t') {
         Some((label, shortcut)) => egui::Button::new(label.to_string()).shortcut_text(shortcut.to_string()),
         None => egui::Button::new(text.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_a_glitch_heading_updates_its_copies() {
+        let mut page = Page::from_html("<h1 class=\"cy-glitch-flash\" data-text=\"SIGNAL LOST\">SIGNAL LOST</h1><p data-text=\"custom\">x</p>", None);
+        let h1 = page.doc.find_all(page.doc.root(), "h1")[0];
+        set_inner_html(&mut page, h1, "Back <b>online</b>");
+        assert_eq!(page.doc.element(h1).unwrap().attr("data-text"), Some("Back online"));
+        // A data-text that was not a copy of the text is left alone.
+        let p = page.doc.find_all(page.doc.root(), "p")[0];
+        set_inner_html(&mut page, p, "y");
+        assert_eq!(page.doc.element(p).unwrap().attr("data-text"), Some("custom"));
     }
 }

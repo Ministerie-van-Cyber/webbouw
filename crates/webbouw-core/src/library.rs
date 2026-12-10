@@ -219,6 +219,7 @@ pub const BLOCKS: &[Block] = &[
     },
     Block { name: "Status bar nav", category: "Cyberpunk", html: "<header class=\"cy-nav\">\n<a href=\"#\" class=\"cy-logo\">N//S</a>\n<nav><a href=\"#\">Home</a><a href=\"#\">Logs</a><a href=\"#\">Gear</a><a href=\"#\">Contact</a></nav>\n<span class=\"cy-status\">● ONLINE</span>\n</header>", css: wc_cy_nav_css!() },
     Block { name: "Glitch heading", category: "Cyberpunk", html: "<h1 class=\"cy-glitch\" data-text=\"SYSTEM FAILURE\">SYSTEM FAILURE</h1>", css: wc_cy_glitch_css!() },
+    Block { name: "Glitch heading (flicker)", category: "Cyberpunk", html: "<h1 class=\"cy-glitch-flash\" data-text=\"SIGNAL LOST\">SIGNAL LOST</h1>", css: wc_cy_glitch_flash_css!() },
     Block { name: "Neon buttons", category: "Cyberpunk", html: "<p><a href=\"#\" class=\"cy-btn\">Connect</a> <a href=\"#\" class=\"cy-btn cy-btn-alt\">Override</a></p>", css: wc_cy_btn_css!() },
     Block {
         name: "Terminal window",
