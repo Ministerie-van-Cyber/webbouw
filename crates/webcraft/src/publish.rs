@@ -1,7 +1,12 @@
-//! Exporting the site (to a folder or a ZIP file) and publishing it to a web host over FTP,
-//! preferably secured with TLS (explicit FTPS).
+//! Exporting the site (to a folder or a ZIP file) and publishing it to a web host over FTPS,
+//! SFTP or plain FTP.
+//!
+//! Uploads survive a flaky connection: a dropped connection is rebuilt a few times and the
+//! upload resumes where it stopped. When the server stays unreachable, the files that were not
+//! uploaded yet are kept in a local upload queue, and WebCraft offers to push them later (also
+//! after a restart).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -27,13 +32,37 @@ pub struct FtpProfile {
     pub remote_dir: String,
     /// Explicit FTPS (AUTH TLS). Plain FTP sends the password unencrypted.
     pub secure: bool,
+    /// SFTP (over SSH) instead of FTP.
+    pub sftp: bool,
+    /// SFTP: private key file (optional); the password then unlocks an encrypted key.
+    pub key_file: String,
     pub only_changed: bool,
     pub remember_password: bool,
 }
 
 impl Default for FtpProfile {
     fn default() -> Self {
-        Self { host: String::new(), port: 21, user: String::new(), remote_dir: "/".into(), secure: true, only_changed: true, remember_password: false }
+        Self {
+            host: String::new(),
+            port: 21,
+            user: String::new(),
+            remote_dir: "/".into(),
+            secure: true,
+            sftp: false,
+            key_file: String::new(),
+            only_changed: true,
+            remember_password: false,
+        }
+    }
+}
+
+impl FtpProfile {
+    pub fn protocol(&self) -> &'static str {
+        match (self.sftp, self.secure) {
+            (true, _) => "SFTP",
+            (false, true) => "FTPS",
+            (false, false) => "FTP",
+        }
     }
 }
 
@@ -54,7 +83,43 @@ impl Default for PublishSettings {
 enum Msg {
     Progress { done: usize, total: usize, file: String },
     Log(String),
-    Finished(Result<(usize, HashMap<String, u64>), String>),
+    Status(String),
+    Finished(Outcome),
+}
+
+/// How an upload ended. `state` always holds the hashes of what is on the server now.
+pub enum Outcome {
+    Done { uploaded: usize, state: HashMap<String, u64> },
+    /// A problem retrying won't fix (login, permissions, cancelled).
+    Failed { error: String, state: HashMap<String, u64> },
+    /// The connection could not be rebuilt; `remaining` were not uploaded.
+    Interrupted { error: String, state: HashMap<String, u64>, remaining: Vec<ExportFile> },
+    /// SFTP server seen for the first time: the user must confirm its fingerprint.
+    UnknownHost { fingerprint: String, state: HashMap<String, u64> },
+}
+
+/// The upload that is running.
+struct Job {
+    /// Set when pushing an entry of the upload queue.
+    queue_id: Option<String>,
+    site_key: String,
+    state_key: String,
+    profile: FtpProfile,
+}
+
+/// An interrupted upload, kept on disk until it is pushed or discarded.
+#[derive(Clone, Serialize, Deserialize, Default, Debug)]
+#[serde(default)]
+pub struct QueueEntry {
+    pub id: String,
+    pub site_key: String,
+    pub state_key: String,
+    pub profile: FtpProfile,
+    /// Unix time when the files were saved.
+    pub saved: u64,
+    pub error: String,
+    /// Site-relative paths of the files waiting in the cache folder.
+    pub files: Vec<String>,
 }
 
 #[derive(Default)]
@@ -70,7 +135,15 @@ pub struct PublishState {
     /// Hash of each file at the last successful upload, per site and host.
     uploaded: HashMap<String, HashMap<String, u64>>,
     site_key: String,
-    state_key: String,
+    job: Option<Job>,
+    /// Interrupted uploads waiting to be pushed.
+    pub queue: Vec<QueueEntry>,
+    pub queue_open: bool,
+    /// Shown at the top of the queue window (e.g. right after an interruption).
+    queue_notice: Option<String>,
+    queue_passwords: HashMap<String, String>,
+    /// SFTP fingerprint waiting for confirmation, and the queue entry to retry (if any).
+    confirm_host: Option<(FtpProfile, String, Option<String>)>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -80,12 +153,12 @@ fn data_file(name: &str) -> Option<PathBuf> {
     eframe::storage_dir("webcraft").map(|d| d.join(name))
 }
 
-fn read_json<T: for<'de> Deserialize<'de> + Default>(name: &str) -> T {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de> + Default>(name: &str) -> T {
     data_file(name).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// Writes a JSON file only the user can read.
-fn write_private_json<T: Serialize>(name: &str, value: &T) -> io::Result<()> {
+pub(crate) fn write_private_json<T: Serialize>(name: &str, value: &T) -> io::Result<()> {
     let Some(path) = data_file(name) else { return Ok(()) };
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -103,6 +176,8 @@ fn write_private_json<T: Serialize>(name: &str, value: &T) -> io::Result<()> {
 
 const PASSWORDS: &str = "publish-passwords.json";
 const UPLOADED: &str = "publish-state.json";
+const QUEUE: &str = "upload-queue.json";
+const QUEUE_DIR: &str = "upload-queue";
 
 fn hash(data: &[u8]) -> u64 {
     // FNV-1a: enough to notice changed files.
@@ -112,6 +187,65 @@ fn hash(data: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h ^ data.len() as u64
+}
+
+// ---------------------------------------------------------------------------------------------
+// Remote file systems
+
+#[derive(Debug)]
+pub enum RemoteError {
+    /// Connection trouble: reconnecting may help.
+    Retry(String),
+    /// Reconnecting won't help (login, permissions, server refuses).
+    Fatal(String),
+    /// SFTP server with an unknown host key (its fingerprint).
+    UnknownHost(String),
+}
+
+impl RemoteError {
+    pub fn retry(s: impl Into<String>) -> Self {
+        RemoteError::Retry(s.into())
+    }
+    pub fn fatal(s: impl Into<String>) -> Self {
+        RemoteError::Fatal(s.into())
+    }
+}
+
+impl std::fmt::Display for RemoteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RemoteError::Retry(s) | RemoteError::Fatal(s) => f.write_str(s),
+            RemoteError::UnknownHost(fp) => write!(f, "Unknown server key {fp}"),
+        }
+    }
+}
+
+/// What publishing needs from a server.
+pub trait RemoteFs {
+    /// Creates a folder; an existing folder is fine.
+    fn mkdir(&mut self, path: &str) -> Result<(), RemoteError>;
+    /// Writes a file, replacing it as a whole.
+    fn put(&mut self, path: &str, data: &[u8]) -> Result<(), RemoteError>;
+    fn quit(self: Box<Self>);
+}
+
+/// FTP errors: 4xx replies and broken connections are worth a retry, 5xx replies are not.
+fn classify_ftp(msg: String) -> RemoteError {
+    let code = msg.rsplit("→ ").next().unwrap_or(&msg).trim_start();
+    let fatal = msg.contains("Login failed") || msg.contains("does not offer") || (code.len() >= 3 && code.starts_with('5') && code[..3].chars().all(|c| c.is_ascii_digit()));
+    if fatal {
+        RemoteError::Fatal(msg)
+    } else {
+        RemoteError::Retry(msg)
+    }
+}
+
+fn connect_remote(p: &FtpProfile, password: &str, tls: Option<Arc<rustls::ClientConfig>>) -> Result<Box<dyn RemoteFs>, RemoteError> {
+    if p.sftp {
+        Ok(Box::new(crate::sftp::Sftp::connect(&p.host, p.port, p.user.trim(), password, &p.key_file)?))
+    } else {
+        Ok(Box::new(Ftp::connect(p.host.trim(), p.port, p.user.trim(), password, if p.secure { tls } else { None }).map_err(classify_ftp)?))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -323,13 +457,53 @@ impl Ftp {
         self.cmd(&format!("STOR {path}"), &[125, 150])?;
         let r = d.write_all(data).and_then(|_| d.flush());
         let closed = d.close();
-        r.map_err(|e| format!("Upload of {path} failed: {e}"))?;
-        closed.map_err(|e| format!("Upload of {path} failed: {e}"))?;
-        self.expect(&[226, 250]).map(|_| ()).map_err(|e| format!("Upload of {path} failed: {e}"))
+        r.map_err(|e| format!("Upload of {path} failed: Connection error: {e}"))?;
+        closed.map_err(|e| format!("Upload of {path} failed: Connection error: {e}"))?;
+        self.expect(&[226, 250]).map(|_| ()).map_err(|e| format!("Upload of {path} failed → {e}"))
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        self.cmd(&format!("RNFR {from}"), &[350])?;
+        self.cmd(&format!("RNTO {to}"), &[250]).map(|_| ())
+    }
+
+    /// Uploads to a temporary name and renames it into place, so visitors never get half a file.
+    /// Servers that can't rename get a direct upload.
+    pub fn put_atomic(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
+        let tmp = format!("{path}.wc-upload");
+        self.put(&tmp, data)?;
+        let renamed = self.rename(&tmp, path).or_else(|e| {
+            if matches!(classify_ftp(e.clone()), RemoteError::Retry(_)) {
+                return Err(e);
+            }
+            // Some servers won't rename over an existing file.
+            let _ = self.cmd(&format!("DELE {path}"), &[250]);
+            self.rename(&tmp, path)
+        });
+        match renamed {
+            Ok(()) => Ok(()),
+            Err(e) if matches!(classify_ftp(e.clone()), RemoteError::Retry(_)) => Err(e),
+            Err(_) => {
+                let _ = self.cmd(&format!("DELE {tmp}"), &[250]);
+                self.put(path, data)
+            }
+        }
     }
 
     pub fn quit(mut self) {
         let _ = self.cmd("QUIT", &[221]);
+    }
+}
+
+impl RemoteFs for Ftp {
+    fn mkdir(&mut self, path: &str) -> Result<(), RemoteError> {
+        Ftp::mkdir(self, path).map_err(classify_ftp)
+    }
+    fn put(&mut self, path: &str, data: &[u8]) -> Result<(), RemoteError> {
+        self.put_atomic(path, data).map_err(classify_ftp)
+    }
+    fn quit(self: Box<Self>) {
+        Ftp::quit(*self)
     }
 }
 
@@ -346,46 +520,256 @@ fn remote_path(dir: &str, rel: &str) -> String {
     }
 }
 
-/// Uploads files; returns the number uploaded and the hashes of everything now on the server.
+/// The target folder and its parents ("www/site" → "www", "www/site"); none for the login folder.
+fn root_dirs(dir: &str) -> Vec<String> {
+    let dir = dir.trim();
+    let abs = dir.starts_with('/');
+    let parts: Vec<&str> = dir.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    (1..=parts.len()).map(|n| format!("{}{}", if abs { "/" } else { "" }, parts[..n].join("/"))).collect()
+}
+
+/// Seconds to wait before each reconnect attempt.
+const RECONNECT_DELAYS: &[u64] = &[2, 5, 10, 20];
+
+/// Waits, but stops early when cancelled. Returns false when cancelled.
+fn wait(secs: u64, cancel: &AtomicBool) -> bool {
+    let steps = secs * 10;
+    for _ in 0..steps {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    !cancel.load(Ordering::Relaxed)
+}
+
+/// Uploads `todo`, reconnecting when the connection drops. `state` holds the hashes of what is
+/// already on the server and is updated per uploaded file.
 fn upload(
     p: &FtpProfile,
     password: &str,
-    files: Vec<ExportFile>,
-    previous: HashMap<String, u64>,
+    todo: Vec<ExportFile>,
+    mut state: HashMap<String, u64>,
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
     tls: Option<Arc<rustls::ClientConfig>>,
-) -> Result<(usize, HashMap<String, u64>), String> {
-    let _ = tx.send(Msg::Log(format!("Connecting to {}…", p.host)));
-    let mut ftp = Ftp::connect(p.host.trim(), p.port, p.user.trim(), password, tls)?;
-    let _ = tx.send(Msg::Log(if p.secure { "Logged in (encrypted)".into() } else { "Logged in".into() }));
-    let mut state = previous.clone();
-    let todo: Vec<&ExportFile> = files.iter().filter(|f| !p.only_changed || previous.get(&f.rel) != Some(&hash(&f.data))).collect();
+    delays: &[u64],
+) -> Outcome {
+    let log = |s: String| {
+        let _ = tx.send(Msg::Log(s));
+    };
     if todo.is_empty() {
-        let _ = tx.send(Msg::Log("Everything is up to date".into()));
+        log("Everything is up to date".into());
+        return Outcome::Done { uploaded: 0, state };
     }
-    let mut made: Vec<String> = Vec::new();
-    for (i, f) in todo.iter().enumerate() {
+    let mut conn: Option<Box<dyn RemoteFs>> = None;
+    let mut made: HashSet<String> = HashSet::new();
+    let mut failures = 0usize;
+    let mut i = 0;
+    let mut last_error = String::new();
+    while i < todo.len() {
         if cancel.load(Ordering::Relaxed) {
-            ftp.quit();
-            return Err("Cancelled".into());
+            if let Some(c) = conn.take() {
+                c.quit();
+            }
+            return Outcome::Failed { error: "Cancelled".into(), state };
         }
-        let _ = tx.send(Msg::Progress { done: i, total: todo.len(), file: f.rel.clone() });
-        // Folders first, outermost first.
-        let parts: Vec<&str> = f.rel.split('/').collect();
-        for n in 1..parts.len() {
-            let dir = parts[..n].join("/");
-            if !made.contains(&dir) {
-                ftp.mkdir(&remote_path(&p.remote_dir, &dir))?;
-                made.push(dir);
+        if conn.is_none() {
+            if failures > 0 {
+                let Some(&secs) = delays.get(failures - 1) else {
+                    return Outcome::Interrupted { error: last_error, state, remaining: todo[i..].to_vec() };
+                };
+                let msg = format!("Reconnecting in {secs} s (attempt {failures} of {})…", delays.len());
+                log(msg.clone());
+                let _ = tx.send(Msg::Status(format!("Connection lost – {msg}")));
+                if !wait(secs, cancel) {
+                    return Outcome::Failed { error: "Cancelled".into(), state };
+                }
+            }
+            log(format!("Connecting to {} ({})…", p.host.trim(), p.protocol()));
+            match connect_remote(p, password, tls.clone()) {
+                Ok(c) => {
+                    log(if p.protocol() == "FTP" { "Logged in".into() } else { "Logged in (encrypted)".into() });
+                    if failures > 0 {
+                        let _ = tx.send(Msg::Status("Connection restored – uploading".into()));
+                    }
+                    conn = Some(c);
+                }
+                Err(RemoteError::Retry(e)) => {
+                    log(e.clone());
+                    last_error = e;
+                    failures += 1;
+                    continue;
+                }
+                Err(RemoteError::Fatal(e)) => return Outcome::Failed { error: e, state },
+                Err(RemoteError::UnknownHost(fingerprint)) => return Outcome::UnknownHost { fingerprint, state },
             }
         }
-        ftp.put(&remote_path(&p.remote_dir, &f.rel), &f.data)?;
-        state.insert(f.rel.clone(), hash(&f.data));
+        let f = &todo[i];
+        let _ = tx.send(Msg::Progress { done: i, total: todo.len(), file: f.rel.clone() });
+        let c = conn.as_mut().expect("connected");
+        let mut result = Ok(());
+        // Folders first, outermost first: the target folder itself, then the file's folders.
+        let mut dirs = root_dirs(&p.remote_dir);
+        let parts: Vec<&str> = f.rel.split('/').collect();
+        dirs.extend((1..parts.len()).map(|n| remote_path(&p.remote_dir, &parts[..n].join("/"))));
+        for dir in dirs {
+            if !made.contains(&dir) {
+                result = c.mkdir(&dir);
+                if result.is_err() {
+                    break;
+                }
+                made.insert(dir);
+            }
+        }
+        if result.is_ok() {
+            result = c.put(&remote_path(&p.remote_dir, &f.rel), &f.data);
+        }
+        match result {
+            Ok(()) => {
+                state.insert(f.rel.clone(), hash(&f.data));
+                i += 1;
+                failures = 0;
+            }
+            Err(RemoteError::Retry(e)) => {
+                log(format!("Connection lost: {e}"));
+                last_error = e;
+                conn = None; // dropped without a goodbye: the connection is gone anyway
+                failures += 1;
+            }
+            Err(e) => {
+                if let Some(c) = conn.take() {
+                    c.quit();
+                }
+                return Outcome::Failed { error: e.to_string(), state };
+            }
+        }
     }
     let _ = tx.send(Msg::Progress { done: todo.len(), total: todo.len(), file: String::new() });
-    ftp.quit();
-    Ok((todo.len(), state))
+    if let Some(c) = conn.take() {
+        c.quit();
+    }
+    Outcome::Done { uploaded: todo.len(), state }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Upload queue (interrupted uploads, kept on disk)
+
+fn queue_dir(id: &str) -> Option<PathBuf> {
+    data_file(QUEUE_DIR).map(|d| d.join(id))
+}
+
+pub fn load_queue() -> Vec<QueueEntry> {
+    read_json(QUEUE)
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// "5 minutes ago", "yesterday", …
+pub fn ago(t: u64) -> String {
+    let d = now_secs().saturating_sub(t);
+    match d {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", d / 60),
+        3600..=86_399 => format!("{} h ago", d / 3600),
+        86_400..=172_799 => "yesterday".into(),
+        _ => format!("{} days ago", d / 86_400),
+    }
+}
+
+/// Safe relative path inside the cache folder (no `..`, no absolute paths).
+fn cache_path(dir: &Path, rel: &str) -> Option<PathBuf> {
+    let p = Path::new(rel);
+    if p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    Some(dir.join(p))
+}
+
+impl PublishState {
+    fn save_queue(&mut self) {
+        if let Err(e) = write_private_json(QUEUE, &self.queue) {
+            self.log.push(format!("Could not save the upload queue: {e}"));
+        }
+    }
+
+    /// Keeps files that were not uploaded in the local queue. Returns the folder they are in.
+    fn enqueue(&mut self, job: &Job, remaining: &[ExportFile], error: &str) -> Result<PathBuf, String> {
+        // One entry per site and server: a newer interruption updates it.
+        let idx = match &job.queue_id {
+            Some(id) => self.queue.iter().position(|q| q.id == *id),
+            None => self.queue.iter().position(|q| q.state_key == job.state_key),
+        };
+        let idx = match idx {
+            Some(i) => i,
+            None => {
+                self.queue.push(QueueEntry {
+                    id: format!("{}-{}", now_secs(), self.queue.len()),
+                    site_key: job.site_key.clone(),
+                    state_key: job.state_key.clone(),
+                    ..Default::default()
+                });
+                self.queue.len() - 1
+            }
+        };
+        let dir = queue_dir(&self.queue[idx].id).ok_or("No folder for WebCraft's data")?;
+        for f in remaining {
+            let path = cache_path(&dir, &f.rel).ok_or_else(|| format!("Odd file name {}", f.rel))?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, &f.data).map_err(|e| format!("Could not save {}: {e}", f.rel))?;
+        }
+        let e = &mut self.queue[idx];
+        e.profile = job.profile.clone();
+        e.saved = now_secs();
+        e.error = error.to_string();
+        let keep: HashSet<&str> = remaining.iter().map(|f| f.rel.as_str()).collect();
+        if job.queue_id.is_some() {
+            // Pushing the queue: what was uploaded leaves it.
+            let gone: Vec<String> = e.files.iter().filter(|r| !keep.contains(r.as_str())).cloned().collect();
+            for r in gone {
+                if let Some(p) = cache_path(&dir, &r) {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            e.files.retain(|r| keep.contains(r.as_str()));
+        } else {
+            for f in remaining {
+                if !e.files.contains(&f.rel) {
+                    e.files.push(f.rel.clone());
+                }
+            }
+        }
+        self.save_queue();
+        Ok(dir)
+    }
+
+    fn remove_queue_entry(&mut self, id: &str) {
+        if let Some(dir) = queue_dir(id) {
+            // Only ever our own cache folder.
+            if dir.exists() {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+        self.queue.retain(|q| q.id != id);
+        self.save_queue();
+    }
+
+    fn queued_files(&self, e: &QueueEntry) -> (Vec<ExportFile>, Vec<String>) {
+        let mut files = Vec::new();
+        let mut missing = Vec::new();
+        let dir = queue_dir(&e.id);
+        for rel in &e.files {
+            match dir.as_ref().and_then(|d| cache_path(d, rel)).and_then(|p| std::fs::read(p).ok()) {
+                Some(data) => files.push(ExportFile { rel: rel.clone(), data }),
+                None => missing.push(rel.clone()),
+            }
+        }
+        (files, missing)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -393,7 +777,10 @@ fn upload(
 
 impl PublishState {
     pub fn new(settings: PublishSettings) -> Self {
-        Self { settings, ..Default::default() }
+        let queue = load_queue();
+        // Offer interrupted uploads right after start.
+        let queue_open = !queue.is_empty();
+        Self { settings, queue, queue_open, ..Default::default() }
     }
 }
 
@@ -485,17 +872,6 @@ impl WebCraftApp {
                 return;
             }
         };
-        let tls = if p.secure {
-            match tls_config() {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    self.publish.log.push(format!("TLS setup failed: {e}"));
-                    return;
-                }
-            }
-        } else {
-            None
-        };
         // Remember the settings (and the password, if asked).
         let key = self.publish.site_key.clone();
         self.publish.settings.profiles.insert(key.clone(), p.clone());
@@ -513,55 +889,160 @@ impl WebCraftApp {
         }
         let state_key = format!("{key}|{}|{}", p.host.trim(), p.remote_dir.trim());
         let previous = self.publish.uploaded.get(&state_key).cloned().unwrap_or_default();
+        let total = files.len();
+        let todo: Vec<ExportFile> = files.into_iter().filter(|f| !p.only_changed || previous.get(&f.rel) != Some(&hash(&f.data))).collect();
+        self.publish.log.push(format!("{} of {total} files to upload", todo.len()));
         let password = self.publish.password.clone();
+        let job = Job { queue_id: None, site_key: key, state_key, profile: p };
+        self.spawn_upload(job, password, todo, previous);
+    }
+
+    /// Runs an upload on a worker thread.
+    fn spawn_upload(&mut self, job: Job, password: String, todo: Vec<ExportFile>, previous: HashMap<String, u64>) {
+        let p = job.profile.clone();
+        let tls = if p.secure && !p.sftp {
+            match tls_config() {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    self.publish.log.push(format!("TLS setup failed: {e}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
         self.publish.rx = Some(rx);
         self.publish.cancel = Some(cancel);
-        self.publish.progress = (0, files.len(), String::new());
-        self.publish.log.push(format!("Checking {} files…", files.len()));
+        self.publish.progress = (0, todo.len(), String::new());
+        self.publish.job = Some(job);
         std::thread::spawn(move || {
-            let r = upload(&p, &password, files, previous, &c2, &tx, tls);
+            let r = upload(&p, &password, todo, previous, &c2, &tx, tls, RECONNECT_DELAYS);
             let _ = tx.send(Msg::Finished(r));
         });
-        self.publish.site_key = key;
-        self.publish.state_key = state_key;
+    }
+
+    fn queue_password(&self, e: &QueueEntry) -> String {
+        if let Some(p) = self.publish.queue_passwords.get(&e.id).filter(|p| !p.is_empty()) {
+            return p.clone();
+        }
+        if e.profile.remember_password {
+            let pw: HashMap<String, String> = read_json(PASSWORDS);
+            return pw.get(&e.site_key).cloned().unwrap_or_default();
+        }
+        String::new()
+    }
+
+    /// Uploads the files of a queue entry, as they were when the upload was interrupted.
+    fn push_queue(&mut self, id: &str) {
+        if self.publish.rx.is_some() {
+            return;
+        }
+        let Some(e) = self.publish.queue.iter().find(|q| q.id == id).cloned() else { return };
+        if self.publish.uploaded.is_empty() {
+            self.publish.uploaded = read_json(UPLOADED);
+        }
+        let (files, missing) = self.publish.queued_files(&e);
+        self.publish.log.clear();
+        if !missing.is_empty() {
+            self.publish.log.push(format!("{} queued file(s) are missing from the cache and are skipped", missing.len()));
+        }
+        self.publish.log.push(format!("Pushing {} saved file(s) to {}", files.len(), e.profile.host));
+        let password = self.queue_password(&e);
+        let previous = self.publish.uploaded.get(&e.state_key).cloned().unwrap_or_default();
+        let job = Job { queue_id: Some(e.id.clone()), site_key: e.site_key.clone(), state_key: e.state_key.clone(), profile: e.profile.clone() };
+        self.spawn_upload(job, password, files, previous);
     }
 
     fn poll_publish(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.publish.rx else { return };
         ctx.request_repaint_after(Duration::from_millis(100));
         let mut finished = None;
+        let mut status = None;
         while let Ok(m) = rx.try_recv() {
             match m {
                 Msg::Progress { done, total, file } => self.publish.progress = (done, total, file),
                 Msg::Log(l) => self.publish.log.push(l),
+                Msg::Status(s) => status = Some(s),
                 Msg::Finished(r) => finished = Some(r),
             }
         }
-        if let Some(r) = finished {
-            self.publish.rx = None;
-            self.publish.cancel = None;
-            match r {
-                Ok((n, state)) => {
-                    self.publish.uploaded.insert(self.publish.state_key.clone(), state);
-                    if let Err(e) = write_private_json(UPLOADED, &self.publish.uploaded) {
-                        self.publish.log.push(format!("Could not save the upload state: {e}"));
+        if let Some(s) = status {
+            self.set_status(s);
+        }
+        let Some(outcome) = finished else { return };
+        self.publish.rx = None;
+        self.publish.cancel = None;
+        let Some(job) = self.publish.job.take() else { return };
+        // Whatever reached the server is recorded, also when the upload stopped half-way.
+        let state = match &outcome {
+            Outcome::Done { state, .. } | Outcome::Failed { state, .. } | Outcome::Interrupted { state, .. } | Outcome::UnknownHost { state, .. } => state.clone(),
+        };
+        self.publish.uploaded.insert(job.state_key.clone(), state);
+        if let Err(e) = write_private_json(UPLOADED, &self.publish.uploaded) {
+            self.publish.log.push(format!("Could not save the upload state: {e}"));
+        }
+        match outcome {
+            Outcome::Done { uploaded, .. } => {
+                self.publish.log.push(format!("Done: uploaded {uploaded} file{}", if uploaded == 1 { "" } else { "s" }));
+                // A finished upload makes queued copies for the same server obsolete.
+                let stale: Vec<String> = self.publish.queue.iter().filter(|q| q.state_key == job.state_key || Some(&q.id) == job.queue_id.as_ref()).map(|q| q.id.clone()).collect();
+                if job.queue_id.is_none() && !stale.is_empty() {
+                    self.publish.log.push("The older, unfinished upload for this server is no longer needed and was removed".into());
+                }
+                for id in stale {
+                    self.publish.remove_queue_entry(&id);
+                }
+                if job.queue_id.is_some() {
+                    self.publish.queue_notice = Some(format!("Pushed {uploaded} saved file(s) to {}.", job.profile.host));
+                }
+                self.set_status(if job.queue_id.is_some() { "Saved upload pushed to the server" } else { "Site published" });
+            }
+            Outcome::Failed { error, .. } => {
+                self.publish.log.push(format!("Failed: {error}"));
+                if let Some(id) = &job.queue_id {
+                    if let Some(e) = self.publish.queue.iter_mut().find(|q| q.id == *id) {
+                        e.error = error.clone();
                     }
-                    self.publish.log.push(format!("Done: uploaded {n} file{}", if n == 1 { "" } else { "s" }));
-                    self.set_status("Site published");
+                    self.publish.save_queue();
                 }
-                Err(e) => {
-                    self.publish.log.push(format!("Failed: {e}"));
-                    self.set_status("Publishing failed – see Export & publish");
+                self.set_status(format!("Publishing failed: {error}"));
+            }
+            Outcome::Interrupted { error, remaining, .. } => {
+                let n = remaining.len();
+                self.publish.log.push(format!("The connection could not be restored: {error}"));
+                match self.publish.enqueue(&job, &remaining, &error) {
+                    Ok(dir) => {
+                        let msg = format!(
+                            "The connection to {} could not be restored. The {n} file{} that were not uploaded are saved on this computer ({}). Push them now, or later: WebCraft offers it again the next time it starts.",
+                            job.profile.host,
+                            if n == 1 { "" } else { "s" },
+                            dir.display()
+                        );
+                        self.publish.log.push(format!("Saved {n} file(s) in the upload queue"));
+                        self.publish.queue_notice = Some(msg);
+                        self.publish.queue_open = true;
+                        self.set_status(format!("Upload interrupted – {n} file(s) saved locally to push later"));
+                    }
+                    Err(e) => {
+                        self.publish.log.push(format!("Could not save the files for later: {e}"));
+                        self.set_status("Upload interrupted – publish again when the connection is back");
+                    }
                 }
+            }
+            Outcome::UnknownHost { fingerprint, .. } => {
+                self.publish.log.push(format!("New server key: {fingerprint}"));
+                self.publish.confirm_host = Some((job.profile.clone(), fingerprint, job.queue_id.clone()));
             }
         }
     }
 
     pub fn publish_window(&mut self, ctx: &egui::Context) {
         self.poll_publish(ctx);
+        self.confirm_host_window(ctx);
+        self.queue_window(ctx);
         if !self.publish.open {
             return;
         }
@@ -573,6 +1054,7 @@ impl WebCraftApp {
             (None, Some(p)) => format!("{} and the files it uses", p.file_name().unwrap_or_default().to_string_lossy()),
             (None, None) => "Save the page first.".into(),
         };
+        let waiting: usize = self.publish.queue.iter().filter(|q| q.site_key == self.publish.site_key).map(|q| q.files.len()).sum();
         egui::Window::new("Export & publish").default_width(460.0).resizable(true).open(&mut open).show(ctx, |ui| {
             ui.label(RichText::new(what).small());
             ui.checkbox(&mut self.publish.settings.clean, "Remove WebCraft's component and master page markers (data-wc-…)");
@@ -585,12 +1067,45 @@ impl WebCraftApp {
                 }
             });
             ui.separator();
-            ui.label(RichText::new("Publish to a web host (FTP)").strong());
+            if waiting > 0 {
+                egui::Frame::NONE.fill(Color32::from_rgb(230, 150, 60).gamma_multiply(0.2)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("⚠ {waiting} file(s) from an interrupted upload are waiting on this computer."));
+                        if ui.small_button("Show…").clicked() {
+                            action = Some(4);
+                        }
+                    });
+                });
+            }
+            ui.label(RichText::new("Publish to a web host").strong());
             let p = &mut self.publish.profile;
+            ui.horizontal(|ui| {
+                ui.label("Connection");
+                let before = p.protocol();
+                if ui.selectable_label(p.protocol() == "FTPS", "FTPS").on_hover_text("FTP secured with TLS").clicked() {
+                    p.sftp = false;
+                    p.secure = true;
+                }
+                if ui.selectable_label(p.sftp, "SFTP").on_hover_text("File transfer over SSH").clicked() {
+                    p.sftp = true;
+                }
+                if ui.selectable_label(p.protocol() == "FTP", "FTP").on_hover_text("Unencrypted").clicked() {
+                    p.sftp = false;
+                    p.secure = false;
+                }
+                // Follow the protocol's usual port.
+                if before != p.protocol() {
+                    if p.sftp && p.port == 21 {
+                        p.port = 22;
+                    } else if !p.sftp && p.port == 22 {
+                        p.port = 21;
+                    }
+                }
+            });
             egui::Grid::new("ftp").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.label("Server");
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut p.host).hint_text("ftp.example.com").desired_width(220.0));
+                    ui.add(egui::TextEdit::singleline(&mut p.host).hint_text(if p.sftp { "ssh.example.com" } else { "ftp.example.com" }).desired_width(220.0));
                     ui.label("Port");
                     ui.add(egui::DragValue::new(&mut p.port).range(1..=65535));
                 });
@@ -598,19 +1113,36 @@ impl WebCraftApp {
                 ui.label("User");
                 ui.add(egui::TextEdit::singleline(&mut p.user).desired_width(220.0));
                 ui.end_row();
-                ui.label("Password");
+                if p.sftp {
+                    ui.label("Key file");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut p.key_file).hint_text("optional, e.g. ~/.ssh/id_ed25519").desired_width(180.0));
+                        if ui.small_button("Browse…").clicked() {
+                            let start = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| PathBuf::from(h).join(".ssh"));
+                            let mut d = rfd::FileDialog::new().set_title("Choose your private SSH key");
+                            if let Some(s) = start.filter(|s| s.is_dir()) {
+                                d = d.set_directory(s);
+                            }
+                            if let Some(f) = d.pick_file() {
+                                p.key_file = f.display().to_string();
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+                ui.label(if p.sftp && !p.key_file.trim().is_empty() { "Passphrase" } else { "Password" });
                 ui.add(egui::TextEdit::singleline(&mut self.publish.password).password(true).desired_width(220.0));
                 ui.end_row();
                 ui.label("Folder");
                 ui.add(egui::TextEdit::singleline(&mut p.remote_dir).hint_text("/public_html").desired_width(220.0));
                 ui.end_row();
             });
-            ui.checkbox(&mut p.secure, "Secure connection (FTPS)");
-            if !p.secure {
+            if p.protocol() == "FTP" {
                 ui.label(RichText::new("Plain FTP sends your password and files unencrypted. Only use it when your host offers nothing else.").small().color(Color32::from_rgb(230, 150, 60)));
             }
             ui.checkbox(&mut p.only_changed, "Only upload files that changed since the last publish");
             ui.checkbox(&mut p.remember_password, "Remember the password on this computer");
+            ui.label(RichText::new("If the connection drops, WebCraft reconnects and carries on. If the server stays unreachable, the rest is saved on this computer to push later.").small().weak());
             ui.horizontal(|ui| {
                 if !busy {
                     if ui.button("Publish").clicked() {
@@ -647,7 +1179,130 @@ impl WebCraftApp {
                     c.store(true, Ordering::Relaxed);
                 }
             }
+            Some(4) => self.publish.queue_open = true,
             _ => {}
+        }
+    }
+
+    /// Asks the user to trust an SFTP server seen for the first time.
+    fn confirm_host_window(&mut self, ctx: &egui::Context) {
+        let Some((profile, fp, queue_id)) = self.publish.confirm_host.clone() else { return };
+        let mut answer = None;
+        egui::Window::new("Trust this server?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(format!("This is the first connection to {} (port {}). Its key fingerprint is:", profile.host.trim(), profile.port));
+            ui.add_space(4.0);
+            ui.label(RichText::new(&fp).monospace().strong());
+            ui.add_space(4.0);
+            ui.label(RichText::new("Compare it with the fingerprint your host shows (control panel or support page). WebCraft remembers it and refuses the server if it ever changes.").small());
+            ui.horizontal(|ui| {
+                if ui.button("Trust and continue").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                self.publish.confirm_host = None;
+                if let Err(e) = crate::sftp::trust_host(&profile.host, profile.port, &fp) {
+                    self.publish.log.push(format!("Could not save the server key: {e}"));
+                    return;
+                }
+                match queue_id {
+                    Some(id) => self.push_queue(&id),
+                    None => self.start_upload(),
+                }
+            }
+            Some(false) => {
+                self.publish.confirm_host = None;
+                self.publish.log.push("Not connected: the server key was not trusted".into());
+            }
+            None => {}
+        }
+    }
+
+    /// Interrupted uploads waiting on this computer.
+    fn queue_window(&mut self, ctx: &egui::Context) {
+        if !self.publish.queue_open {
+            return;
+        }
+        if self.publish.queue.is_empty() && self.publish.queue_notice.is_none() {
+            self.publish.queue_open = false;
+            return;
+        }
+        let busy = self.publish.rx.is_some();
+        let running = self.publish.job.as_ref().and_then(|j| j.queue_id.clone());
+        let mut open = true;
+        let mut push = None;
+        let mut discard = None;
+        let mut later = false;
+        let entries = self.publish.queue.clone();
+        egui::Window::new("Unfinished uploads").default_width(480.0).open(&mut open).show(ctx, |ui| {
+            if let Some(n) = &self.publish.queue_notice {
+                egui::Frame::NONE.fill(Color32::from_rgb(230, 150, 60).gamma_multiply(0.2)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                    ui.label(n);
+                });
+                ui.add_space(4.0);
+            }
+            if entries.is_empty() {
+                ui.label("Nothing is waiting.");
+            } else {
+                ui.label(RichText::new("These uploads were interrupted because the connection to the server was lost. The files are kept on this computer until you push or discard them.").small());
+            }
+            for e in &entries {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let site = Path::new(&e.site_key).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| e.site_key.clone());
+                    ui.label(RichText::new(format!("{site} → {} ({})", e.profile.host, e.profile.protocol())).strong());
+                    ui.label(RichText::new(format!("{} file(s) · saved {} · folder {}", e.files.len(), ago(e.saved), if e.profile.remote_dir.is_empty() { "/" } else { &e.profile.remote_dir })).small());
+                    if !e.error.is_empty() {
+                        ui.label(RichText::new(format!("Last error: {}", e.error)).small().weak());
+                    }
+                    let needs_pw = !e.profile.remember_password && !(e.profile.sftp && !e.profile.key_file.trim().is_empty());
+                    ui.horizontal(|ui| {
+                        if needs_pw {
+                            let pw = self.publish.queue_passwords.entry(e.id.clone()).or_default();
+                            ui.add(egui::TextEdit::singleline(pw).password(true).hint_text("password").desired_width(140.0));
+                        }
+                        if running.as_deref() == Some(e.id.as_str()) {
+                            let (d, t, _) = &self.publish.progress;
+                            ui.add(egui::ProgressBar::new(if *t == 0 { 0.0 } else { *d as f32 / *t as f32 }).desired_width(160.0).text(format!("{d}/{t}")));
+                        } else {
+                            if ui.add_enabled(!busy, egui::Button::new("Push now")).clicked() {
+                                push = Some(e.id.clone());
+                            }
+                            if ui.add_enabled(!busy, egui::Button::new("Discard")).on_hover_text("Delete the saved files; publish again later to upload the current site").clicked() {
+                                discard = Some(e.id.clone());
+                            }
+                        }
+                    });
+                });
+            }
+            if busy && running.is_some() {
+                if let Some(l) = self.publish.log.last() {
+                    ui.label(RichText::new(l).small().monospace());
+                }
+            }
+            ui.horizontal(|ui| {
+                if ui.button(if entries.is_empty() { "Close" } else { "Later" }).on_hover_text("WebCraft asks again the next time it starts").clicked() {
+                    later = true;
+                }
+            });
+        });
+        if let Some(id) = push {
+            self.publish.queue_notice = None;
+            self.push_queue(&id);
+        }
+        if let Some(id) = discard {
+            self.publish.remove_queue_entry(&id);
+            self.publish.queue_notice = None;
+            self.set_status("Discarded the saved upload");
+        }
+        if !open || later {
+            self.publish.queue_open = false;
+            self.publish.queue_notice = None;
         }
     }
 }
@@ -667,84 +1322,250 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::Mutex;
 
-    /// A tiny FTP server that stores uploads in memory.
-    fn mock_server(store: Arc<Mutex<Vec<(String, Vec<u8>)>>>) -> u16 {
+    #[derive(Default)]
+    struct Ctl {
+        files: HashMap<String, Vec<u8>>,
+        stors: usize,
+        /// Drop the control connection when this STOR starts.
+        drop_at: Option<usize>,
+        /// After the drop, close every new connection right away (server unreachable).
+        dead_after_drop: bool,
+        dead: bool,
+        connections: usize,
+        dirs: Vec<String>,
+    }
+
+    /// A tiny FTP server that stores uploads in memory and can lose the connection on purpose.
+    fn mock_server(ctl: Arc<Mutex<Ctl>>) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            let (sock, _) = listener.accept().unwrap();
-            let mut w = sock.try_clone().unwrap();
-            let mut r = BufReader::new(sock);
-            w.write_all(b"220-Welcome\r\n220 Ready\r\n").unwrap();
-            let mut data_listener: Option<TcpListener> = None;
-            loop {
-                let mut line = String::new();
-                if r.read_line(&mut line).unwrap() == 0 {
-                    break;
+            for sock in listener.incoming() {
+                let Ok(sock) = sock else { continue };
+                {
+                    let mut c = ctl.lock().unwrap();
+                    c.connections += 1;
+                    if c.dead {
+                        continue; // dropped: the client sees a closed connection
+                    }
                 }
-                let line = line.trim_end().to_string();
-                let (cmd, arg) = line.split_once(' ').unwrap_or((line.as_str(), ""));
-                let reply: String = match cmd {
-                    "USER" => "331 Password please".into(),
-                    "PASS" if arg == "secret" => "230 Logged in".into(),
-                    "PASS" => "530 Login incorrect".into(),
-                    "TYPE" => "200 OK".into(),
-                    "MKD" if arg.ends_with("/css") && store.lock().unwrap().iter().any(|(p, _)| p == "dir:css") => "550 Exists".into(),
-                    "MKD" => {
-                        store.lock().unwrap().push(("dir:css".into(), Vec::new()));
-                        format!("257 \"{arg}\" created")
-                    }
-                    "PASV" => {
-                        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-                        let p = l.local_addr().unwrap().port();
-                        data_listener = Some(l);
-                        format!("227 Entering Passive Mode (10,0,0,1,{},{})", p / 256, p % 256)
-                    }
-                    "STOR" => {
-                        w.write_all(b"150 Go\r\n").unwrap();
-                        let (mut d, _) = data_listener.take().unwrap().accept().unwrap();
-                        let mut buf = Vec::new();
-                        d.read_to_end(&mut buf).unwrap();
-                        store.lock().unwrap().push((arg.to_string(), buf));
-                        "226 Done".into()
-                    }
-                    "QUIT" => {
-                        w.write_all(b"221 Bye\r\n").unwrap();
-                        break;
-                    }
-                    _ => "502 Not implemented".into(),
-                };
-                w.write_all(format!("{reply}\r\n").as_bytes()).unwrap();
+                let ctl = ctl.clone();
+                std::thread::spawn(move || session(sock, ctl));
             }
         });
         port
     }
 
-    #[test]
-    fn uploads_over_ftp() {
-        let store = Arc::new(Mutex::new(Vec::new()));
-        let port = mock_server(store.clone());
-        let profile = FtpProfile { host: "127.0.0.1".into(), port, user: "me".into(), remote_dir: "/www/".into(), secure: false, only_changed: true, remember_password: false };
-        let files = vec![
+    fn session(sock: TcpStream, ctl: Arc<Mutex<Ctl>>) {
+        let mut w = sock.try_clone().unwrap();
+        let mut r = BufReader::new(sock);
+        let _ = w.write_all(b"220-Welcome\r\n220 Ready\r\n");
+        let mut data_listener: Option<TcpListener> = None;
+        let mut rnfr: Option<String> = None;
+        loop {
+            let mut line = String::new();
+            if r.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            let line = line.trim_end().to_string();
+            let (cmd, arg) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+            let reply: String = match cmd {
+                "USER" => "331 Password please".into(),
+                "PASS" if arg == "secret" => "230 Logged in".into(),
+                "PASS" => "530 Login incorrect".into(),
+                "TYPE" => "200 OK".into(),
+                "MKD" => {
+                    ctl.lock().unwrap().dirs.push(arg.to_string());
+                    format!("257 \"{arg}\" created")
+                }
+                "PASV" => {
+                    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let p = l.local_addr().unwrap().port();
+                    data_listener = Some(l);
+                    format!("227 Entering Passive Mode (10,0,0,1,{},{})", p / 256, p % 256)
+                }
+                "STOR" => {
+                    let drop_now = {
+                        let mut c = ctl.lock().unwrap();
+                        c.stors += 1;
+                        if c.drop_at == Some(c.stors) {
+                            c.drop_at = None;
+                            c.dead = c.dead_after_drop;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if drop_now {
+                        let _ = w.shutdown(std::net::Shutdown::Both);
+                        return;
+                    }
+                    let _ = w.write_all(b"150 Go\r\n");
+                    let (mut d, _) = data_listener.take().unwrap().accept().unwrap();
+                    let mut buf = Vec::new();
+                    d.read_to_end(&mut buf).unwrap();
+                    ctl.lock().unwrap().files.insert(arg.to_string(), buf);
+                    "226 Done".into()
+                }
+                "RNFR" => {
+                    rnfr = Some(arg.to_string());
+                    "350 Ready".into()
+                }
+                "RNTO" => {
+                    let mut c = ctl.lock().unwrap();
+                    match rnfr.take().and_then(|f| c.files.remove(&f)) {
+                        Some(data) => {
+                            c.files.insert(arg.to_string(), data);
+                            "250 Renamed".into()
+                        }
+                        None => "550 No such file".into(),
+                    }
+                }
+                "DELE" => {
+                    ctl.lock().unwrap().files.remove(arg);
+                    "250 Deleted".into()
+                }
+                "QUIT" => {
+                    let _ = w.write_all(b"221 Bye\r\n");
+                    break;
+                }
+                _ => "502 Not implemented".into(),
+            };
+            if w.write_all(format!("{reply}\r\n").as_bytes()).is_err() {
+                break;
+            }
+        }
+    }
+
+    fn profile(port: u16) -> FtpProfile {
+        FtpProfile { host: "127.0.0.1".into(), port, user: "me".into(), remote_dir: "/www/".into(), secure: false, ..Default::default() }
+    }
+
+    fn files() -> Vec<ExportFile> {
+        vec![
             ExportFile { rel: "index.html".into(), data: b"<p>hi</p>".to_vec() },
             ExportFile { rel: "css/site.css".into(), data: b"body{}".to_vec() },
-            ExportFile { rel: "css/old.css".into(), data: b"same".to_vec() },
-        ];
-        let previous = HashMap::from([("css/old.css".to_string(), hash(b"same"))]);
+            ExportFile { rel: "img/logo.png".into(), data: vec![1, 2, 3] },
+        ]
+    }
+
+    fn run(port: u16, password: &str, delays: &[u64]) -> Outcome {
+        let previous = HashMap::from([("old.css".to_string(), hash(b"same"))]);
         let (tx, _rx) = channel();
-        let (n, state) = upload(&profile, "secret", files, previous, &AtomicBool::new(false), &tx, None).unwrap();
-        assert_eq!(n, 2);
-        assert_eq!(state.len(), 3);
-        let got = store.lock().unwrap().clone();
-        assert!(got.contains(&("/www/index.html".to_string(), b"<p>hi</p>".to_vec())), "{got:?}");
-        assert!(got.contains(&("/www/css/site.css".to_string(), b"body{}".to_vec())));
-        assert!(!got.iter().any(|(p, _)| p.ends_with("old.css")));
+        upload(&profile(port), password, files(), previous, &AtomicBool::new(false), &tx, None, delays)
     }
 
     #[test]
-    fn wrong_password_is_reported() {
-        let port = mock_server(Arc::new(Mutex::new(Vec::new())));
-        let err = Ftp::connect("127.0.0.1", port, "me", "nope", None).err().unwrap();
-        assert!(err.contains("Login failed") && err.contains("530"), "{err}");
+    fn uploads_over_ftp() {
+        let ctl = Arc::new(Mutex::new(Ctl::default()));
+        let port = mock_server(ctl.clone());
+        let Outcome::Done { uploaded, state } = run(port, "secret", &[0]) else { panic!("upload failed") };
+        assert_eq!(uploaded, 3);
+        assert_eq!(state.len(), 4);
+        let c = ctl.lock().unwrap();
+        assert_eq!(c.files.get("/www/index.html").map(Vec::as_slice), Some(&b"<p>hi</p>"[..]));
+        assert_eq!(c.files.get("/www/css/site.css").map(Vec::as_slice), Some(&b"body{}"[..]));
+        assert!(!c.files.keys().any(|k| k.ends_with(".wc-upload")), "temporary files are renamed into place: {:?}", c.files.keys());
+        assert_eq!(c.dirs, ["/www", "/www/css", "/www/img"]);
+    }
+
+    #[test]
+    fn reconnects_after_a_dropped_connection() {
+        let ctl = Arc::new(Mutex::new(Ctl { drop_at: Some(2), ..Default::default() }));
+        let port = mock_server(ctl.clone());
+        let Outcome::Done { uploaded, state } = run(port, "secret", &[0, 0]) else { panic!("did not recover") };
+        assert_eq!(uploaded, 3);
+        assert_eq!(state.len(), 4);
+        let c = ctl.lock().unwrap();
+        assert_eq!(c.connections, 2, "one reconnect");
+        assert_eq!(c.files.len(), 3);
+    }
+
+    #[test]
+    fn keeps_the_rest_when_the_server_stays_away() {
+        let ctl = Arc::new(Mutex::new(Ctl { drop_at: Some(2), dead_after_drop: true, ..Default::default() }));
+        let port = mock_server(ctl.clone());
+        let Outcome::Interrupted { remaining, state, error } = run(port, "secret", &[0, 0]) else { panic!("expected an interruption") };
+        let rels: Vec<&str> = remaining.iter().map(|f| f.rel.as_str()).collect();
+        assert_eq!(rels, ["css/site.css", "img/logo.png"]);
+        assert!(state.contains_key("index.html") && !state.contains_key("css/site.css"));
+        assert!(!error.is_empty());
+        assert_eq!(ctl.lock().unwrap().connections, 3, "two reconnect attempts");
+    }
+
+    #[test]
+    fn wrong_password_is_not_retried() {
+        let ctl = Arc::new(Mutex::new(Ctl::default()));
+        let port = mock_server(ctl.clone());
+        let Outcome::Failed { error, .. } = run(port, "nope", &[0, 0]) else { panic!("expected a failure") };
+        assert!(error.contains("Login failed") && error.contains("530"), "{error}");
+        assert_eq!(ctl.lock().unwrap().connections, 1);
+    }
+
+    #[test]
+    fn ftp_errors_are_classified() {
+        assert!(matches!(classify_ftp("STOR → 421 Service not available".into()), RemoteError::Retry(_)));
+        assert!(matches!(classify_ftp("STOR → 553 Not allowed".into()), RemoteError::Fatal(_)));
+        assert!(matches!(classify_ftp("Connection error: reset".into()), RemoteError::Retry(_)));
+        assert!(matches!(classify_ftp("Login failed: 530 no".into()), RemoteError::Fatal(_)));
+    }
+
+    #[test]
+    fn target_folder_is_created_too() {
+        assert_eq!(root_dirs("/"), Vec::<String>::new());
+        assert_eq!(root_dirs(""), Vec::<String>::new());
+        assert_eq!(root_dirs("www/site/"), ["www", "www/site"]);
+        assert_eq!(root_dirs("/home/me/public_html"), ["/home", "/home/me", "/home/me/public_html"]);
+    }
+
+    #[test]
+    fn queue_paths_stay_inside_the_cache() {
+        let d = Path::new("/cache/q1");
+        assert_eq!(cache_path(d, "css/site.css"), Some(d.join("css/site.css")));
+        assert_eq!(cache_path(d, "../evil"), None);
+        assert_eq!(cache_path(d, "/etc/passwd"), None);
+    }
+
+    /// Against a real SSH server: `WC_SFTP_TEST=host:port:user:password:keyfile:encrypted_keyfile:passphrase:remote_dir`.
+    #[test]
+    #[ignore]
+    fn sftp_against_a_real_server() {
+        let Ok(spec) = std::env::var("WC_SFTP_TEST") else { return };
+        let v: Vec<&str> = spec.split(':').collect();
+        let (host, port, user, pw, key, enc, pass, dir) = (v[0], v[1].parse::<u16>().unwrap(), v[2], v[3], v[4], v[5], v[6], v[7]);
+        let connect = |pw: &str, key: &str| crate::sftp::Sftp::connect(host, port, user, pw, key);
+        // Unknown server: the fingerprint is reported, nothing is sent.
+        let fp = match connect(pw, "") {
+            Err(RemoteError::UnknownHost(fp)) => fp,
+            other => panic!("expected an unknown host, got {:?}", other.err()),
+        };
+        assert!(fp.starts_with("SHA256:"), "{fp}");
+        // A changed key is refused.
+        crate::sftp::trust_host(host, port, "SHA256:something-else").unwrap();
+        match connect(pw, "") {
+            Err(RemoteError::Fatal(e)) => assert!(e.contains("changed"), "{e}"),
+            other => panic!("expected a refusal, got {:?}", other.err()),
+        }
+        crate::sftp::trust_host(host, port, &fp).unwrap();
+        // Password, key, encrypted key.
+        match connect("wrong", "") {
+            Err(RemoteError::Fatal(e)) => assert!(e.contains("Login failed"), "{e}"),
+            other => panic!("expected a login failure, got {:?}", other.err()),
+        }
+        connect("", key).map(|c| Box::new(c) as Box<dyn RemoteFs>).unwrap().quit();
+        connect(pass, enc).map(|c| Box::new(c) as Box<dyn RemoteFs>).unwrap().quit();
+        // Upload twice (the second time replaces the files).
+        let p = FtpProfile { host: host.into(), port, user: user.into(), remote_dir: dir.into(), sftp: true, ..Default::default() };
+        for round in 0..2 {
+            let mut f = files();
+            f[0].data = format!("<p>round {round}</p>").into_bytes();
+            let (tx, _rx) = channel();
+            let r = upload(&p, pw, f, HashMap::new(), &AtomicBool::new(false), &tx, None, &[0]);
+            match r {
+                Outcome::Done { uploaded, .. } => assert_eq!(uploaded, 3),
+                Outcome::Failed { error, .. } | Outcome::Interrupted { error, .. } => panic!("{error}"),
+                Outcome::UnknownHost { .. } => panic!("host should be trusted"),
+            }
+        }
     }
 }

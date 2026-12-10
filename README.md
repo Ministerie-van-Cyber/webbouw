@@ -56,8 +56,20 @@ connect over **MCP**, and **Nietje** keeps you company.
 - Pages changed by another program reload automatically (or WebCraft asks, if you have unsaved
   edits).
 - **Export & publish** (File menu): export the site to a folder or ZIP, or upload it to your
-  web host over FTPS (or plain FTP), only sending what changed. WebCraft's `data-wc-…` markers
-  are removed on export unless you keep them.
+  web host over FTPS, SFTP or plain FTP, only sending what changed. WebCraft's `data-wc-…`
+  markers are removed on export unless you keep them.
+  - **SFTP** logs in with a password or a private key file; the password then unlocks an
+    encrypted key. The first connection shows the server's key fingerprint for you to confirm,
+    as `ssh` does. Keys in `~/.ssh/known_hosts` are accepted. A server whose key changed is
+    refused.
+  - Each file is uploaded under a temporary name and then renamed, so visitors never get half a
+    file.
+  - **Dropped connections**: WebCraft reconnects (after 2, 5, 10 and 20 seconds) and carries on
+    where it stopped.
+  - If the server stays unreachable, the files that were not uploaded are saved in a local
+    **upload queue** in WebCraft's data folder. The *Unfinished uploads* window offers to push
+    them now, and again every time WebCraft starts, until you push or discard them.
+  - Publishing the site normally later also replaces the queued copy.
 - **Bootstrap & Tailwind**: see below.
 - **Cyberpunk and retro web**: style presets, blocks, templates and an 88×31 button placer, see
   below.
@@ -296,7 +308,8 @@ crates/
     assets.rs      the Assets panel
     buttons88.rs   style presets menu and the 88×31 button dialog
     text_fx_ui.rs  text effects in the inline editor and Element panel
-    publish.rs     export to folder/ZIP and FTP(S) publishing
+    publish.rs     export to folder/ZIP, FTP(S) client, reconnecting uploads, upload queue
+    sftp.rs        SFTP publishing (SSH, host key checks)
     nietje.rs      Nietje
     icon.rs        the app icon, drawn in code
     app.rs, ui_*.rs  panels and interaction

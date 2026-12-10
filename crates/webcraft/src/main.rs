@@ -20,6 +20,7 @@ mod nietje;
 mod paint;
 mod preview;
 mod publish;
+mod sftp;
 mod text_fx_ui;
 mod tools;
 mod ui_canvas;
