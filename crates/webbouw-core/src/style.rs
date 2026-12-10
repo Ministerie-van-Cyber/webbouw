@@ -1,5 +1,7 @@
 //! The cascade: turns stylesheets + inline styles into a computed style per element.
 
+pub mod anim;
+
 use std::collections::HashMap;
 
 use crate::css::{self, Declaration, Selector, Stylesheet};
@@ -267,6 +269,36 @@ pub struct Shadow {
     pub inset: bool,
 }
 
+/// A CSS animation (the first one of `animation`). Times in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Animation {
+    pub name: String,
+    pub duration: f32,
+    pub delay: f32,
+    /// `f32::INFINITY` for `infinite`.
+    pub iterations: f32,
+    pub direction: AnimDirection,
+    /// `steps(n)` timing; other timing functions are treated as linear.
+    pub steps: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AnimDirection {
+    #[default]
+    Normal,
+    Reverse,
+    Alternate,
+    AlternateReverse,
+}
+
+/// A generated `::before` / `::after` box with its own style and text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PseudoLayer {
+    pub after: bool,
+    pub text: String,
+    pub style: Box<ComputedStyle>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Background {
     None,
@@ -333,6 +365,17 @@ pub struct ComputedStyle {
     pub visible: bool,
     pub overflow_hidden: bool,
     pub box_shadow: Option<Shadow>,
+    /// `text-shadow` layers, top first (inherited).
+    pub text_shadow: Vec<Shadow>,
+    /// `translate()` from `transform` / `translate`.
+    pub translate: [Len; 2],
+    /// `clip-path: inset(top right bottom left)`.
+    pub clip_inset: Option<[Len; 4]>,
+    pub animation: Option<Animation>,
+    /// `content` of a pseudo element, unresolved.
+    pub content: Option<String>,
+    /// Generated `::before` / `::after` boxes that have content.
+    pub pseudo: Vec<PseudoLayer>,
     pub aspect_ratio: Option<f32>,
     /// `margin: 0 auto` centering etc. needs to know which sides were auto.
     pub vars: HashMap<String, String>,
@@ -390,6 +433,12 @@ impl Default for ComputedStyle {
             visible: true,
             overflow_hidden: false,
             box_shadow: None,
+            text_shadow: Vec::new(),
+            translate: [Len::ZERO; 2],
+            clip_inset: None,
+            animation: None,
+            content: None,
+            pseudo: Vec::new(),
             aspect_ratio: None,
             vars: HashMap::new(),
         }
@@ -412,6 +461,7 @@ impl ComputedStyle {
             white_space: parent.white_space,
             list_style: parent.list_style,
             visible: parent.visible,
+            text_shadow: parent.text_shadow.clone(),
             vars: parent.vars.clone(),
             ..Default::default()
         }
@@ -700,6 +750,94 @@ fn parse_shadow(v: &str, current: Color) -> Option<Shadow> {
         color,
         inset,
     })
+}
+
+fn parse_text_shadow(v: &str, current: Color, ctx: &Ctx) -> Option<Shadow> {
+    let mut nums = Vec::new();
+    let mut color = current;
+    for p in split_value(v.trim()) {
+        if let Some(n) = parse_px(p, ctx) {
+            nums.push(n);
+        } else if let Some(c) = parse_color(p) {
+            color = c;
+        }
+    }
+    if nums.len() < 2 {
+        return None;
+    }
+    Some(Shadow { x: nums[0], y: nums[1], blur: nums.get(2).copied().unwrap_or(0.0).max(0.0), spread: 0.0, color, inset: false })
+}
+
+/// `inset(t r b l)` (one to four lengths, like `margin`).
+fn parse_inset(lv: &str, ctx: &Ctx) -> Option<[Len; 4]> {
+    let inner = lv.trim().strip_prefix("inset(")?.strip_suffix(')')?;
+    // `round …` corner radii are ignored.
+    let inner = inner.split(" round ").next().unwrap_or(inner);
+    let v: Vec<Len> = split_value(inner).into_iter().map(|x| parse_len(x, ctx)).collect::<Option<_>>()?;
+    match v.len() {
+        1 => Some([v[0]; 4]),
+        2 => Some([v[0], v[1], v[0], v[1]]),
+        3 => Some([v[0], v[1], v[2], v[1]]),
+        4 => Some([v[0], v[1], v[2], v[3]]),
+        _ => None,
+    }
+}
+
+fn parse_time(v: &str) -> Option<f32> {
+    let v = v.trim();
+    if let Some(ms) = v.strip_suffix("ms") {
+        return ms.trim().parse::<f32>().ok().map(|x| x / 1000.0);
+    }
+    v.strip_suffix('s')?.trim().parse().ok()
+}
+
+fn parse_direction(v: &str) -> Option<AnimDirection> {
+    Some(match v {
+        "normal" => AnimDirection::Normal,
+        "reverse" => AnimDirection::Reverse,
+        "alternate" => AnimDirection::Alternate,
+        "alternate-reverse" => AnimDirection::AlternateReverse,
+        _ => return None,
+    })
+}
+
+fn parse_steps(v: &str) -> Option<u32> {
+    match v {
+        "step-start" | "step-end" => return Some(1),
+        _ => {}
+    }
+    let n = v.strip_prefix("steps(")?.split(|c| c == ',' || c == ')').next()?.trim();
+    n.parse().ok().filter(|n: &u32| *n > 0)
+}
+
+/// The first animation of an `animation` shorthand.
+fn parse_animation(v: &str, _ctx: &Ctx) -> Option<Animation> {
+    let first = split_commas(v).first().copied()?.trim().to_string();
+    let mut a = Animation { name: String::new(), duration: 0.0, delay: 0.0, iterations: 1.0, direction: AnimDirection::Normal, steps: None };
+    let mut times = 0;
+    for p in split_value(&first) {
+        let lp = p.to_ascii_lowercase();
+        if let Some(t) = parse_time(&lp) {
+            if times == 0 {
+                a.duration = t;
+            } else {
+                a.delay = t;
+            }
+            times += 1;
+        } else if lp == "infinite" {
+            a.iterations = f32::INFINITY;
+        } else if let Ok(n) = lp.parse::<f32>() {
+            a.iterations = n;
+        } else if let Some(d) = parse_direction(&lp) {
+            a.direction = d;
+        } else if lp.starts_with("steps(") || lp == "step-start" || lp == "step-end" {
+            a.steps = parse_steps(&lp);
+        } else if lp.starts_with("cubic-bezier(") || matches!(lp.as_str(), "linear" | "ease" | "ease-in" | "ease-out" | "ease-in-out" | "forwards" | "backwards" | "both" | "none" | "running" | "paused") {
+        } else {
+            a.name = p.to_string();
+        }
+    }
+    (!a.name.is_empty()).then_some(a)
 }
 
 fn parse_gradient(v: &str) -> Option<Background> {
@@ -1372,6 +1510,46 @@ fn apply(s: &mut ComputedStyle, parent: &ComputedStyle, prop: &str, value: &str,
         "visibility" => s.visible = lv != "hidden" && lv != "collapse",
         "overflow" | "overflow-x" | "overflow-y" => s.overflow_hidden = lv != "visible",
         "box-shadow" => s.box_shadow = parse_shadow(v, s.color),
+        "text-shadow" => {
+            s.text_shadow = if lv == "none" { Vec::new() } else { split_commas(v).into_iter().filter_map(|l| parse_text_shadow(l, s.color, ctx)).collect() };
+        }
+        "transform" | "translate" => {
+            let mut t = [Len::ZERO; 2];
+            if prop == "translate" {
+                let parts: Vec<Len> = split_value(v).into_iter().filter_map(|x| parse_len(x, ctx)).collect();
+                t = [parts.first().copied().unwrap_or(Len::ZERO), parts.get(1).copied().unwrap_or(Len::ZERO)];
+            } else {
+                for f in split_value(&lv) {
+                    let Some((name, args)) = f.split_once('(') else { continue };
+                    let args: Vec<Len> = args.trim_end_matches(')').split(',').filter_map(|x| parse_len(x.trim(), ctx)).collect();
+                    match name {
+                        "translate" | "translate3d" => {
+                            t[0] = args.first().copied().unwrap_or(Len::ZERO);
+                            t[1] = args.get(1).copied().unwrap_or(Len::ZERO);
+                        }
+                        "translatex" => t[0] = args.first().copied().unwrap_or(Len::ZERO),
+                        "translatey" => t[1] = args.first().copied().unwrap_or(Len::ZERO),
+                        _ => {}
+                    }
+                }
+            }
+            s.translate = t;
+        }
+        "clip-path" => s.clip_inset = parse_inset(&lv, ctx),
+        "content" => s.content = Some(v.to_string()),
+        "animation" => s.animation = parse_animation(v, ctx),
+        "animation-name" | "animation-duration" | "animation-delay" | "animation-iteration-count" | "animation-direction" | "animation-timing-function" => {
+            let first = split_commas(v).first().copied().unwrap_or("").trim().to_string();
+            let a = s.animation.get_or_insert(Animation { name: String::new(), duration: 0.0, delay: 0.0, iterations: 1.0, direction: AnimDirection::Normal, steps: None });
+            match prop {
+                "animation-name" => a.name = if first == "none" { String::new() } else { first },
+                "animation-duration" => a.duration = parse_time(&first).unwrap_or(0.0),
+                "animation-delay" => a.delay = parse_time(&first).unwrap_or(0.0),
+                "animation-iteration-count" => a.iterations = if first == "infinite" { f32::INFINITY } else { first.parse().unwrap_or(1.0) },
+                "animation-direction" => a.direction = parse_direction(&first).unwrap_or_default(),
+                _ => a.steps = parse_steps(&first.to_ascii_lowercase()),
+            }
+        }
         "aspect-ratio" => {
             let r = match lv.split_once('/') {
                 Some((a, b)) => a.trim().parse::<f32>().ok().zip(b.trim().parse::<f32>().ok()).map(|(a, b)| a / b),
@@ -1441,6 +1619,8 @@ fn apply_inherit(s: &mut ComputedStyle, p: &ComputedStyle, prop: &str) {
 /// One compiled rule, ready for matching.
 struct CompiledRule<'a> {
     selectors: Vec<Selector>,
+    /// 0: the element itself, 1: `::before`, 2: `::after` (selectors stripped of it).
+    pseudo: u8,
     decls: &'a [Declaration],
     order: usize,
     origin: u8, // 0 = UA, 1 = author
@@ -1482,7 +1662,26 @@ fn compile<'a>(sheet: &'a Stylesheet, origin: u8, order: &mut usize, viewport: (
         if selectors.is_empty() {
             continue;
         }
-        out.push(CompiledRule { selectors, decls: &rule.declarations, order: *order, origin });
+        // `x::before` / `x::after` selectors get a rule of their own that matches `x`.
+        for which in [1u8, 2] {
+            let name = if which == 1 { "before" } else { "after" };
+            let pseudo: Vec<Selector> = selectors
+                .iter()
+                .filter(|s| s.parts.last().and_then(|(c, _)| c.pseudo_name.as_deref()) == Some(name))
+                .map(|s| {
+                    let mut s = s.clone();
+                    if let Some((c, _)) = s.parts.last_mut() {
+                        c.pseudo_element = false;
+                        c.pseudo_name = None;
+                    }
+                    s
+                })
+                .collect();
+            if !pseudo.is_empty() {
+                out.push(CompiledRule { selectors: pseudo, pseudo: which, decls: &rule.declarations, order: *order, origin });
+            }
+        }
+        out.push(CompiledRule { selectors, pseudo: 0, decls: &rule.declarations, order: *order, origin });
         *order += 1;
     }
 }
@@ -1516,7 +1715,8 @@ fn compute_with_ua(doc: &Document, ua: &Stylesheet, sheets: &[&Stylesheet], view
         if !matches!(doc.node(id).kind, NodeKind::Element(_)) {
             continue;
         }
-        let style = compute_element(doc, id, &parent, &rules, root_font, viewport);
+        let mut style = compute_element(doc, id, &parent, &rules, root_font, viewport);
+        style.pseudo = pseudo_layers(doc, id, &style, &rules, root_font, viewport);
         for c in doc.children(id).iter().rev() {
             stack.push((*c, style.clone()));
         }
@@ -1525,10 +1725,58 @@ fn compute_with_ua(doc: &Document, ua: &Stylesheet, sheets: &[&Stylesheet], view
     styles
 }
 
+/// The element's `::before` / `::after` boxes that have content.
+fn pseudo_layers(doc: &Document, id: NodeId, style: &ComputedStyle, rules: &[CompiledRule], root_font: f32, viewport: (f32, f32)) -> Vec<PseudoLayer> {
+    let mut out = Vec::new();
+    for which in [1u8, 2] {
+        let mut matched: Vec<((u32, u32, u32), usize, u8, &[Declaration])> = Vec::new();
+        for r in rules.iter().filter(|r| r.pseudo == which) {
+            if let Some(spec) = css::match_list(doc, id, &r.selectors) {
+                matched.push((spec, r.order, r.origin, r.decls));
+            }
+        }
+        if matched.is_empty() {
+            continue;
+        }
+        matched.sort_by(|a, b| (a.2, a.0, a.1).cmp(&(b.2, b.0, b.1)));
+        let mut decls: Vec<Declaration> = matched.iter().flat_map(|m| m.3.iter().filter(|d| !d.important).cloned()).collect();
+        decls.extend(matched.iter().flat_map(|m| m.3.iter().filter(|d| d.important).cloned()));
+        if !decls.iter().any(|d| d.property == "content") {
+            continue;
+        }
+        let mut s = compute_from(doc, id, decls, style, root_font, viewport);
+        // Pseudo boxes are inline by default and have no boxes of their own.
+        s.pseudo.clear();
+        let Some(text) = s.content.as_deref().and_then(|c| content_text(doc, id, c)) else { continue };
+        if text.trim().is_empty() || s.display == Display::None {
+            continue;
+        }
+        out.push(PseudoLayer { after: which == 2, text, style: Box::new(s) });
+    }
+    out
+}
+
+/// The text of a `content` value: strings and `attr(x)`; `none`/`normal` give nothing.
+fn content_text(doc: &Document, id: NodeId, v: &str) -> Option<String> {
+    let mut out = String::new();
+    for p in split_value(v.trim()) {
+        let lp = p.to_ascii_lowercase();
+        if lp == "none" || lp == "normal" {
+            return None;
+        }
+        if let Some(name) = lp.strip_prefix("attr(").and_then(|x| x.strip_suffix(')')) {
+            out.push_str(doc.element(id).and_then(|e| e.attr(name.trim())).unwrap_or(""));
+        } else if (p.starts_with('"') && p.ends_with('"') || p.starts_with('\'') && p.ends_with('\'')) && p.len() >= 2 {
+            out.push_str(&p[1..p.len() - 1]);
+        }
+    }
+    Some(out)
+}
+
 /// Matched declarations for an element in cascade order (lowest priority first).
 fn matched_declarations<'a>(doc: &Document, id: NodeId, rules: &'a [CompiledRule<'a>]) -> Vec<Declaration> {
     let mut matched: Vec<((u32, u32, u32), usize, u8, &'a [Declaration])> = Vec::new();
-    for r in rules {
+    for r in rules.iter().filter(|r| r.pseudo == 0) {
         if let Some(spec) = css::match_list(doc, id, &r.selectors) {
             matched.push((spec, r.order, r.origin, r.decls));
         }
@@ -1618,7 +1866,10 @@ pub fn substitute_vars(value: &str, vars: &HashMap<String, String>, depth: u32) 
 }
 
 fn compute_element(doc: &Document, id: NodeId, parent: &ComputedStyle, rules: &[CompiledRule], root_font: f32, viewport: (f32, f32)) -> ComputedStyle {
-    let decls = matched_declarations(doc, id, rules);
+    compute_from(doc, id, matched_declarations(doc, id, rules), parent, root_font, viewport)
+}
+
+fn compute_from(doc: &Document, id: NodeId, decls: Vec<Declaration>, parent: &ComputedStyle, root_font: f32, viewport: (f32, f32)) -> ComputedStyle {
     let mut s = ComputedStyle::inherit_from(parent);
     // Custom properties first. Collect them all, then resolve, so a variable can use one that
     // is set by a later rule on the same element (as Tailwind's gradients do).
@@ -1680,6 +1931,10 @@ fn compute_element(doc: &Document, id: NodeId, parent: &ComputedStyle, rules: &[
         if p != "font-size" {
             apply(&mut s, parent, p, v, &ctx);
         }
+    }
+    // `text-shadow` without a colour uses the final `color`.
+    if let Some((p, v)) = resolved.iter().rev().find(|(p, _)| p == "text-shadow") {
+        apply(&mut s, parent, p, v, &ctx);
     }
     // Borders default to the element's color when not given explicitly.
     if !resolved.iter().any(|(p, _)| p.contains("border") && p.contains("color")) {

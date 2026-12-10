@@ -196,7 +196,12 @@ impl WebbouwApp {
             painter.add(egui::epaint::Shadow { offset: [0, 3], blur: 12, spread: 0, color: Color32::from_black_alpha(60) }.as_shape(page_rect, 0.0));
             painter.rect_filled(page_rect, 0.0, layout.page_bg);
             let page_painter = painter.with_clip_rect(page_rect.intersect(painter.clip_rect()));
-            paint_layout(&page_painter, &layout, origin.to_vec2(), &mut self.images);
+            let kf = self.show_screen_fx.then(|| self.keyframes());
+            let fx = kf.as_ref().map(|k| crate::paint::Fx { time: ctx.input(|i| i.time), keyframes: k });
+            paint_layout(&page_painter, &layout, origin.to_vec2(), &mut self.images, fx.as_ref());
+            if fx.is_some() && layout.animated {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
             if self.show_screen_fx {
                 let fx = self.screen_overlay((width, height));
                 paint_screen_overlay(&page_painter, page_painter.clip_rect(), &fx, zoom);
@@ -326,7 +331,12 @@ impl WebbouwApp {
             painter.rect_filled(page_rect, 0.0, layout.page_bg);
             let page_painter = painter.with_clip_rect(page_rect.intersect(painter.clip_rect()));
             self.canvas_rect = Some(page_rect.intersect(painter.clip_rect()));
-            paint_layout(&page_painter, &layout, origin.to_vec2(), &mut self.images);
+            let kf = self.show_screen_fx.then(|| self.keyframes());
+            let fx = kf.as_ref().map(|k| crate::paint::Fx { time: ctx.input(|i| i.time), keyframes: k });
+            paint_layout(&page_painter, &layout, origin.to_vec2(), &mut self.images, fx.as_ref());
+            if fx.is_some() && layout.animated {
+                ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            }
             if self.show_screen_fx {
                 let fx = self.screen_overlay(self.viewport());
                 paint_screen_overlay(&page_painter, page_painter.clip_rect(), &fx, self.zoom);

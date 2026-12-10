@@ -39,7 +39,12 @@ pub enum BgPaint {
 #[derive(Clone, Debug)]
 pub enum Item {
     Box(BoxPaint),
-    Text { pos: Pos2, galley: Arc<Galley> },
+    /// `node` is the element whose style the text has (for inline text).
+    Text { pos: Pos2, galley: Arc<Galley>, node: Option<NodeId> },
+    /// `text-shadow` behind a text (painted only with effects on).
+    Glow { pos: Pos2, galley: Arc<Galley>, shadows: Arc<Vec<GlowPaint>> },
+    /// A `::before` / `::after` copy of an element's text, such as a glitch layer.
+    Layer(Box<LayerPaint>),
     Image { rect: Rect, src: String, radius: f32, tint: Color32 },
     Placeholder { rect: Rect, label: String },
     Bullet { center: Pos2, radius: f32, kind: ListStyle, color: Color32 },
@@ -52,7 +57,11 @@ impl Item {
     fn translate(&mut self, d: Vec2) {
         match self {
             Item::Box(b) => b.rect = b.rect.translate(d),
-            Item::Text { pos, .. } => *pos += d,
+            Item::Text { pos, .. } | Item::Glow { pos, .. } => *pos += d,
+            Item::Layer(l) => {
+                l.rect = l.rect.translate(d);
+                l.texts.iter_mut().for_each(|t| t.0 += d);
+            }
             Item::Image { rect, .. } | Item::Placeholder { rect, .. } | Item::Check { rect, .. } | Item::PushClip(rect) => {
                 *rect = rect.translate(d)
             }
@@ -60,6 +69,29 @@ impl Item {
             Item::PopClip => {}
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlowPaint {
+    pub offset: Vec2,
+    pub blur: f32,
+    pub color: Color32,
+}
+
+/// A generated box that shows the element's text again (glitch layers): it is the element's
+/// box moved by `offset` and the style's `translate`, cut to its `clip-path: inset()`, filled
+/// with `bg`, with the texts in `color`. `style` (not zoomed for `translate` and the clip)
+/// drives the animation.
+#[derive(Clone, Debug)]
+pub struct LayerPaint {
+    pub rect: Rect,
+    pub offset: Vec2,
+    pub texts: Vec<(Pos2, Arc<Galley>)>,
+    pub color: Color32,
+    pub bg: Color32,
+    pub glows: Arc<Vec<GlowPaint>>,
+    pub style: Box<ComputedStyle>,
+    pub zoom: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +137,8 @@ pub struct Layout {
     pub boxes: Vec<HitBox>,
     pub size: Vec2,
     pub page_bg: Color32,
+    /// Some layer is animated: keep repainting while effects are shown.
+    pub animated: bool,
 }
 
 impl Layout {
@@ -191,6 +225,15 @@ pub fn scale_style(s: &mut ComputedStyle, z: f32) {
         sh.blur *= z;
         sh.spread *= z;
     }
+    for sh in &mut s.text_shadow {
+        sh.x *= z;
+        sh.y *= z;
+        sh.blur *= z;
+    }
+    // `translate` and the clip stay unzoomed: keyframes use the same units (see LayerPaint).
+    for l in &mut s.pseudo {
+        scale_style(&mut l.style, z);
+    }
     for t in &mut s.grid_columns {
         if let Track::Fixed(l) = t {
             *l = scale_len(*l, z);
@@ -266,6 +309,7 @@ pub fn layout_document(
         let r = engine.layout_box(html, 0.0, 0.0, viewport.x, Some(viewport.y), Forced::default());
         engine.flush_absolutes(Rect::from_min_size(Pos2::ZERO, viewport), 0);
         engine.out.size = vec2(viewport.x, r.outer.y.max(viewport.y));
+        engine.add_layers();
     }
     engine.out.page_bg = page_bg;
     engine.out
@@ -340,6 +384,65 @@ impl<'a> Engine<'a> {
 
     fn color(&self, c: Color) -> Color32 {
         color32(c, self.opacity)
+    }
+
+    fn glows(&self, shadows: &[webbouw_core::style::Shadow]) -> Arc<Vec<GlowPaint>> {
+        Arc::new(shadows.iter().map(|sh| GlowPaint { offset: vec2(sh.x, sh.y), blur: sh.blur, color: self.color(sh.color) }).collect())
+    }
+
+    /// Adds the `::before` / `::after` copies of elements' text (glitch layers), each right
+    /// after the element's last text so it paints in its place.
+    fn add_layers(&mut self) {
+        let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut inserts: Vec<(usize, Item)> = Vec::new();
+        for (id, s) in self.styles.iter() {
+            if s.pseudo.is_empty() || !s.visible || s.display == webbouw_core::style::Display::None {
+                continue;
+            }
+            let text = norm(&self.doc.text_content(*id));
+            let layers: Vec<_> = s.pseudo.iter().filter(|l| matches!(l.style.position, Position::Absolute | Position::Fixed) && norm(&l.text) == text).collect();
+            if layers.is_empty() {
+                continue;
+            }
+            let Some(rect) = self.out.boxes.iter().filter(|b| b.node == *id).map(|b| b.rect).reduce(|a, b| a.union(b)) else { continue };
+            let mut last = None;
+            let mut texts = Vec::new();
+            for (i, it) in self.out.items.iter().enumerate() {
+                if let Item::Text { pos, galley, node: Some(n) } = it {
+                    if *n == *id || self.doc.is_ancestor_of(*id, *n) {
+                        texts.push((*pos, galley.clone()));
+                        last = Some(i);
+                    }
+                }
+            }
+            let Some(last) = last else { continue };
+            for l in layers {
+                let ls = &l.style;
+                let dx = ls.inset[3].resolve(Some(rect.width())).or_else(|| ls.inset[1].resolve(Some(rect.width())).map(|r| -r)).unwrap_or(0.0);
+                let dy = ls.inset[0].resolve(Some(rect.height())).or_else(|| ls.inset[2].resolve(Some(rect.height())).map(|b| -b)).unwrap_or(0.0);
+                if ls.animation.is_some() {
+                    self.out.animated = true;
+                }
+                let paint = LayerPaint {
+                    rect,
+                    offset: vec2(dx, dy),
+                    texts: texts.clone(),
+                    color: color32(ls.color, 1.0),
+                    bg: color32(ls.background_color, 1.0),
+                    glows: self.glows(&ls.text_shadow),
+                    style: ls.clone(),
+                    zoom: self.zoom,
+                };
+                inserts.push((last + 1, Item::Layer(Box::new(paint))));
+            }
+        }
+        // Highest position first, so earlier positions stay valid. At one position the last
+        // goes in first, so `before` ends up under `after`.
+        let mut inserts: Vec<(usize, usize, Item)> = inserts.into_iter().enumerate().map(|(n, (i, it))| (i, n, it)).collect();
+        inserts.sort_by_key(|(i, n, _)| std::cmp::Reverse((*i, *n)));
+        for (i, _, item) in inserts {
+            self.out.items.insert(i, item);
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -557,7 +660,7 @@ impl<'a> Engine<'a> {
                 let text = format!("{}.", start + idx);
                 let galley = self.text_galley(&text, s, color, false);
                 let pos = pos2(content_x - galley.size().x - 6.0 * self.zoom, line_mid - galley.size().y / 2.0);
-                self.out.items.push(Item::Text { pos, galley });
+                self.out.items.push(Item::Text { pos, galley, node: None });
             }
             kind => {
                 let r = (s.font_size * 0.17).max(1.5);
@@ -1353,7 +1456,7 @@ impl<'a> Engine<'a> {
                         let label = el.attr("value").unwrap_or(if ty == "submit" { "Submit" } else if ty == "reset" { "Reset" } else { "" }).to_string();
                         let g = self.text_galley(&label, s, text_color, false);
                         let pos = pos2(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0);
-                        self.out.items.push(Item::Text { pos, galley: g });
+                        self.out.items.push(Item::Text { pos, galley: g, node: None });
                     }
                     _ => {
                         let (txt, col) = match el.attr("value").filter(|v| !v.is_empty()) {
@@ -1363,7 +1466,7 @@ impl<'a> Engine<'a> {
                         if !txt.is_empty() {
                             let g = self.text_galley(&txt, s, col, false);
                             self.out.items.push(Item::PushClip(rect));
-                            self.out.items.push(Item::Text { pos: pos2(rect.min.x, rect.center().y - g.size().y / 2.0), galley: g });
+                            self.out.items.push(Item::Text { pos: pos2(rect.min.x, rect.center().y - g.size().y / 2.0), galley: g, node: None });
                             self.out.items.push(Item::PopClip);
                         }
                     }
@@ -1372,9 +1475,9 @@ impl<'a> Engine<'a> {
             "select" => {
                 let label = self.select_label(id);
                 let g = self.text_galley(&label, s, text_color, false);
-                self.out.items.push(Item::Text { pos: pos2(rect.min.x, rect.center().y - g.size().y / 2.0), galley: g });
+                self.out.items.push(Item::Text { pos: pos2(rect.min.x, rect.center().y - g.size().y / 2.0), galley: g, node: None });
                 let arrow = self.text_galley("▼", s, text_color, false);
-                self.out.items.push(Item::Text { pos: pos2(rect.max.x - arrow.size().x - 2.0, rect.center().y - arrow.size().y / 2.0), galley: arrow });
+                self.out.items.push(Item::Text { pos: pos2(rect.max.x - arrow.size().x - 2.0, rect.center().y - arrow.size().y / 2.0), galley: arrow, node: None });
             }
             "textarea" => {
                 let content = self.doc.text_content(id);
@@ -1388,7 +1491,7 @@ impl<'a> Engine<'a> {
                     job.wrap.max_width = rect.width();
                     let g = self.fonts.layout_job(job);
                     self.out.items.push(Item::PushClip(rect));
-                    self.out.items.push(Item::Text { pos: rect.min, galley: g });
+                    self.out.items.push(Item::Text { pos: rect.min, galley: g, node: None });
                     self.out.items.push(Item::PopClip);
                 }
             }
@@ -1744,7 +1847,10 @@ impl<'a> Engine<'a> {
                             add_owner(&mut owner_rects, &mut owner_order, *c, rect);
                         }
                         if s.visible {
-                            texts.push(Item::Text { pos, galley });
+                            if !s.text_shadow.is_empty() {
+                                texts.push(Item::Glow { pos, galley: galley.clone(), shadows: self.glows(&s.text_shadow) });
+                            }
+                            texts.push(Item::Text { pos, galley, node: Some(*style_node) });
                         }
                         i = j;
                     }

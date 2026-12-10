@@ -124,6 +124,8 @@ pub struct PageState {
     pub matched: Option<((u64, Option<NodeId>, (u32, u32)), Vec<MatchedRule>)>,
     /// Full-screen overlay layers (CRT effect) per revision and viewport.
     pub overlay: Vec<(u64, (u32, u32), Arc<webbouw_core::screen_fx::ScreenOverlay>)>,
+    /// The page's `@keyframes` per revision.
+    pub keyframes: Option<(u64, Arc<webbouw_core::style::anim::Keyframes>)>,
     pub scroll_to_selection: bool,
     pub scroll_to_selection_tree: bool,
 }
@@ -147,6 +149,7 @@ impl PageState {
             styles: Vec::new(),
             matched: None,
             overlay: Vec::new(),
+            keyframes: None,
             scroll_to_selection: false,
             scroll_to_selection_tree: false,
         }
@@ -430,6 +433,22 @@ impl WebbouwApp {
         }
         ps.overlay.push((rev, vk, o.clone()));
         o
+    }
+
+    /// The active page's `@keyframes` (cached).
+    pub fn keyframes(&mut self) -> Arc<webbouw_core::style::anim::Keyframes> {
+        let ps = self.ps();
+        let rev = ps.page.revision();
+        if let Some((r, k)) = &ps.keyframes {
+            if *r == rev {
+                return k.clone();
+            }
+        }
+        let sheets: Vec<css::Stylesheet> = ps.page.sheets().iter().map(|s| s.sheet.clone()).collect();
+        let refs: Vec<&css::Stylesheet> = sheets.iter().collect();
+        let k = Arc::new(webbouw_core::style::anim::keyframes(&refs));
+        ps.keyframes = Some((rev, k.clone()));
+        k
     }
 
     /// Author rules matching the selected element (cached).
@@ -1371,8 +1390,8 @@ impl WebbouwApp {
                 ui.checkbox(&mut self.show_code, "Code editor");
                 ui.checkbox(&mut self.show_outlines, "Element outlines");
                 ui.checkbox(&mut self.show_guides, "Layout guides (grid, columns, flex)");
-                ui.checkbox(&mut self.show_screen_fx, "Screen effects (CRT)")
-                    .on_hover_text("Show the page's scanlines and vignette on the canvas. Turn off for precise work; the page itself keeps them.");
+                ui.checkbox(&mut self.show_screen_fx, "Effects (CRT, glow, glitch)")
+                    .on_hover_text("Show the page's CRT screen, text glow and glitch animations on the canvas. Turn off for precise work; the page itself keeps them.");
                 if ui.checkbox(&mut self.dark, "Dark theme").changed() {
                     ui.ctx().set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
                 }
