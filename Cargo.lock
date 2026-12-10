@@ -5114,7 +5114,7 @@ dependencies = [
 
 [[package]]
 name = "webbouw"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -5133,7 +5133,7 @@ dependencies = [
 
 [[package]]
 name = "webbouw-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "webbrowser"
