@@ -205,7 +205,7 @@ impl WebbouwApp {
                             painter.rect_filled(thumb, 6.0, l.page_bg);
                         }
                         let images = &mut self.thumbs.images;
-                        paint_layout(&painter, &l, thumb.min.to_vec2(), images);
+                        paint_layout(&painter, &l, thumb.min.to_vec2(), images, None);
                     }
                     let v = ui.visuals();
                     let stroke = if resp.hovered() { Stroke::new(2.0_f32, crate::ui_canvas::ACCENT) } else { Stroke::new(1.0_f32, v.widgets.noninteractive.bg_stroke.color) };

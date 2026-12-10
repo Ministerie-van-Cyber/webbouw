@@ -395,6 +395,8 @@ pub struct Compound {
     pub pseudo_classes: Vec<String>,
     /// Pseudo elements (`::before`) can never match an element directly.
     pub pseudo_element: bool,
+    /// Which pseudo element (`before`, `after`, …), if any.
+    pub pseudo_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -553,6 +555,10 @@ pub fn parse_selector(src: &str) -> Option<Selector> {
                 }
                 if matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter" | "placeholder" | "selection" | "marker") {
                     cur.pseudo_element = true;
+                    cur.pseudo_name = Some(name.clone());
+                } else if cur.pseudo_element {
+                    // `::-webkit-…` and other vendor pseudo elements.
+                    cur.pseudo_name = Some(name.clone());
                 } else {
                     cur.pseudo_classes.push(format!("{name}{arg}"));
                 }

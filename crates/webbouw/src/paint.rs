@@ -4,7 +4,9 @@ use egui::epaint::{CornerRadius, Mesh, RectShape, Shadow, Vertex, WHITE_UV};
 use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
 use crate::images::ImageCache;
-use crate::layout::{BgPaint, BoxPaint, Item, Layout};
+use crate::layout::{BgPaint, BoxPaint, GlowPaint, Item, Layout, LayerPaint};
+use webbouw_core::style::anim::{self, Keyframes};
+use webbouw_core::style::Len;
 use webbouw_core::style::{BackgroundSize, ListStyle};
 
 fn corner(r: [f32; 4]) -> CornerRadius {
@@ -12,15 +14,31 @@ fn corner(r: [f32; 4]) -> CornerRadius {
     CornerRadius { nw: c(r[0]), ne: c(r[1]), se: c(r[2]), sw: c(r[3]) }
 }
 
-pub fn paint_layout(painter: &Painter, layout: &Layout, origin: Vec2, images: &mut ImageCache) {
+/// Effects to paint: text glow and (animated) glitch layers, at `time` seconds.
+pub struct Fx<'a> {
+    pub time: f64,
+    pub keyframes: &'a Keyframes,
+}
+
+pub fn paint_layout(painter: &Painter, layout: &Layout, origin: Vec2, images: &mut ImageCache, fx: Option<&Fx>) {
     let ctx = painter.ctx().clone();
     let mut stack: Vec<Painter> = vec![painter.clone()];
     for item in &layout.items {
         let p = stack.last().unwrap().clone();
         match item {
             Item::Box(b) => paint_box(&p, b, origin, images, &ctx),
-            Item::Text { pos, galley } => {
+            Item::Text { pos, galley, .. } => {
                 p.galley(*pos + origin, galley.clone(), Color32::BLACK);
+            }
+            Item::Glow { pos, galley, shadows } => {
+                if fx.is_some() {
+                    paint_glow(&p, *pos + origin, galley, shadows, 1.0);
+                }
+            }
+            Item::Layer(l) => {
+                if let Some(fx) = fx {
+                    paint_layer(&p, l, origin, fx);
+                }
             }
             Item::Image { rect, src, radius, tint } => {
                 let r = rect.translate(origin);
@@ -283,5 +301,73 @@ pub fn paint_screen_overlay(p: &Painter, rect: Rect, overlay: &webbouw_core::scr
             }
         }
         p.add(Shape::mesh(mesh));
+    }
+}
+
+/// Draws `text-shadow` layers behind a text. Blur is approximated with copies spread around
+/// the offset, fading out.
+fn paint_glow(p: &Painter, pos: Pos2, galley: &std::sync::Arc<egui::Galley>, shadows: &[GlowPaint], opacity: f32) {
+    // CSS paints the first shadow on top.
+    for sh in shadows.iter().rev() {
+        let color = sh.color.gamma_multiply(opacity);
+        if color.a() == 0 {
+            continue;
+        }
+        let at = pos + sh.offset;
+        if sh.blur < 1.0 {
+            p.galley_with_override_text_color(at, galley.clone(), color);
+            continue;
+        }
+        // Rings of copies; the total stays near the shadow's own alpha.
+        let rings: &[(f32, usize)] = &[(0.0, 1), (0.2, 6), (0.4, 10), (0.6, 14), (0.8, 18), (1.0, 22)];
+        let count: usize = rings.iter().map(|r| r.1).sum();
+        let each = color.gamma_multiply((2.2 / count as f32).min(1.0));
+        for (f, n) in rings {
+            let r = sh.blur * f;
+            for k in 0..*n {
+                let a = k as f32 / *n as f32 * std::f32::consts::TAU + f * 1.3;
+                p.galley_with_override_text_color(at + vec2(a.cos() * r, a.sin() * r), galley.clone(), each);
+            }
+        }
+    }
+}
+
+fn len_px(l: Len, base: f32, zoom: f32) -> f32 {
+    match l {
+        Len::Auto => 0.0,
+        Len::Lin { px, pct } => px * zoom + pct / 100.0 * base,
+    }
+}
+
+/// Paints a glitch layer: the element's text again, moved, cut and coloured.
+fn paint_layer(p: &Painter, l: &LayerPaint, origin: Vec2, fx: &Fx) {
+    let smp = anim::sample(&l.style, fx.keyframes, fx.time);
+    if smp.opacity <= 0.004 {
+        return;
+    }
+    let base = l.rect.translate(origin);
+    let shift = l.offset + vec2(len_px(smp.translate[0], base.width(), l.zoom), len_px(smp.translate[1], base.height(), l.zoom));
+    let bx = base.translate(shift);
+    let clip = match smp.clip_inset {
+        Some([t, r, b, lft]) => Rect::from_min_max(
+            pos2(bx.min.x + len_px(lft, bx.width(), l.zoom), bx.min.y + len_px(t, bx.height(), l.zoom)),
+            pos2(bx.max.x - len_px(r, bx.width(), l.zoom), bx.max.y - len_px(b, bx.height(), l.zoom)),
+        ),
+        None => bx,
+    };
+    if clip.width() <= 0.0 || clip.height() <= 0.0 {
+        return;
+    }
+    let p = p.with_clip_rect(clip.intersect(p.clip_rect()));
+    if l.bg.a() > 0 {
+        p.rect_filled(clip, 0.0, l.bg.gamma_multiply(smp.opacity));
+    }
+    let color = l.color.gamma_multiply(smp.opacity);
+    for (pos, galley) in &l.texts {
+        let at = *pos + origin + shift;
+        if !l.glows.is_empty() {
+            paint_glow(&p, at, galley, &l.glows, smp.opacity);
+        }
+        p.galley_with_override_text_color(at, galley.clone(), color);
     }
 }

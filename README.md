@@ -146,12 +146,17 @@ preview.
     element; effects can be stacked. *Remove effect span* takes an effect span away again.
 
 Glitch headings copy their text into `data-text`; editing the heading updates it.
-The canvas also shows the CRT effect: scanlines and a vignette that a page draws with fixed
-`body::before` / `body::after` layers (`repeating-linear-gradient` and `radial-gradient`), from
-a preset or from the page's own CSS. They stay put while you scroll, like in a browser, and
-clicks go through to the page. Turn them off with *View → Screen effects (CRT)* for precise
-work. Animations (glitch, blinking, scrolling text) and text glow only show in the live
-preview.
+The canvas shows these effects too, from a preset or from the page's own CSS:
+- **CRT effect**: scanlines and a vignette that a page draws with fixed `body::before` /
+  `body::after` layers (`repeating-linear-gradient` and `radial-gradient`). They stay put while
+  you scroll, like in a browser, and clicks go through to the page.
+- **Text glow**: `text-shadow`, including several layers and blur (approximated).
+- **Glitch headings**: `::before` / `::after` copies of the text (`content: attr(data-text)`),
+  moved with `left`/`top`/`transform: translate()`, cut with `clip-path: inset()` and
+  animated with `@keyframes` (`opacity`, `clip-path`, `transform`; `steps()` or linear).
+
+Turn them off with *View → Effects (CRT, glow, glitch)* for precise work. Other animations
+(blinking, scrolling text, flicker) only show in the live preview.
 
 ## AI assistant (optional, bring your own model)
 
