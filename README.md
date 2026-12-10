@@ -332,7 +332,7 @@ rendering.
 
 ## Licences
 
-Webbouw is MIT licensed. The bundled Liberation fonts are under the SIL Open Font License 1.1
+Webbouw is MIT licensed (see `LICENSE.md`). The bundled Liberation fonts are under the SIL Open Font License 1.1
 (see `assets/fonts/LICENSE-Liberation.txt`). Bootstrap's CSS (MIT, `assets/frameworks/`) is
 bundled; Tailwind's colour palette and class names come from Tailwind CSS (MIT, see
 `assets/frameworks/LICENSE-tailwindcss.txt`).

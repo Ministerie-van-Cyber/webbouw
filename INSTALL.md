@@ -7,14 +7,14 @@ app menu, Launchpad or Start menu, and it opens with a start screen.
 
 The repository is private, so you need to be logged in to GitHub:
 
-1. Go to <https://github.com/Tahtk3v/webcraft>
+1. Go to <https://github.com/Ministerie-van-Cyber/webbouw>
 2. Green **Code** button → **Download ZIP**
-3. Unpack the zip, for example in your Downloads folder. You get a folder `webcraft-main`.
+3. Unpack the zip, for example in your Downloads folder. You get a folder `webbouw-main`.
 
 Or in a terminal (with the [GitHub CLI](https://cli.github.com), logged in):
 
 ```sh
-gh repo clone Tahtk3v/webcraft
+gh repo clone Ministerie-van-Cyber/webbouw
 ```
 
 ## 2. Install
@@ -24,7 +24,7 @@ gh repo clone Tahtk3v/webcraft
 Open a terminal in the unpacked folder and run the script:
 
 ```sh
-cd ~/Downloads/webcraft-main
+cd ~/Downloads/webbouw-main
 chmod +x install.sh      # unpacking a zip loses the executable bit
 ./install.sh
 ```
