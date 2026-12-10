@@ -107,7 +107,11 @@ preview.
 - **Style presets** (*Tools → Style presets*) give a page a whole look in one click: colours,
   fonts and base styles for body, headings, links, forms and rules.
   - *Cyberpunk*: **Neon Night** (cyan/magenta on black), **Toxic Terminal** (green phosphor),
-    **Blade Amber** (amber and red). They add scanlines and a grid background.
+    **Blade Amber** (amber and red). They add a grid background and a **CRT effect**: scanlines
+    (1px dark per 3px) and a vignette (dark corners like a curved tube) over the whole page.
+    With a Cyberpunk preset on the page, the *Style presets* menu has a *CRT effect* switch and
+    sliders for the strength, which set `--wc-scanlines` (default 0.18) and `--wc-vignette`
+    (default 0.65); 0 turns a layer off.
   - *Retro*: **Homestead '98** (dark blue, lime links), **Desktop 95** (teal and grey bevels),
     **Plain Paper '96** (browser grey, blue/purple links) and **Arcade Pixel** (pixel font).
   - A preset is a set of CSS variables (`--wc-bg`, `--wc-fg`, `--wc-accent`, `--wc-accent2`,
@@ -116,7 +120,8 @@ preview.
     Share Tech Mono, VT323, Press Start 2P, Comic Neue) load from Google Fonts, with local
     fallbacks.
 - **Library blocks** follow the preset colours.
-  - *Cyberpunk*: neon hero with glitch heading, status-bar nav, neon buttons, terminal window,
+  - *Cyberpunk*: neon hero with glitch heading, a glitch heading that now and then flickers
+    into cyan and magenta copies, status-bar nav, neon buttons, terminal window,
     HUD panel with meters, data cards, news ticker, neon divider and data panel.
   - *Retro*: 88×31 button wall and list, scrolling text, under construction, hit counter,
     webring, guestbook, retro window, blinkies, sidebar layout, "what's new", "link to me"
@@ -140,7 +145,8 @@ preview.
   - The Element panel's **Text effects** section switches effects on and off for the selected
     element; effects can be stacked. *Remove effect span* takes an effect span away again.
 
-Animations (glitch, blinking, scrolling text), text glow and scanlines only show in the live
+Glitch headings copy their text into `data-text`; editing the heading updates it.
+Animations (glitch, blinking, scrolling text), text glow and the CRT effect only show in the live
 preview; the canvas shows the static design.
 
 ## AI assistant (optional, bring your own model)
@@ -217,7 +223,7 @@ with Ctrl+Z:
 | `insert_html`, `insert_block`, `move_element`, `remove_element` | change structure |
 | `set_attributes`, `set_inline_style` | attributes, classes, inline styles |
 | `set_css_rule`, `remove_css_rule`, `set_stylesheet` | CSS rules (also inside media queries) |
-| `apply_style_preset`, `insert_88x31_buttons`, `apply_text_effect` | cyberpunk/retro style presets, 88×31 button walls, text effects |
+| `apply_style_preset`, `set_crt_effect`, `insert_88x31_buttons`, `apply_text_effect` | cyberpunk/retro style presets, the CRT effect, 88×31 button walls, text effects |
 | `select`, `set_device`, `undo`, `redo` | drive the editor |
 | `get_screenshot` | a PNG of the canvas, so the assistant can see the result |
 

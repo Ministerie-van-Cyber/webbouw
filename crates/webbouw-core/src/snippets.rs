@@ -4,8 +4,27 @@
 //! same CSS that the blocks insert. Blocks read the preset variables with a fallback, so they
 //! look right on a page without a preset as well.
 
+/// The CRT screen over the whole page: scanlines (1px dark per 3px) and a vignette (dark
+/// corners like a curved tube). `--wc-scanlines` and `--wc-vignette` set their strength;
+/// 0 turns a layer off.
+macro_rules! wc_cyber_crt {
+    () => {
+        r#"body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1000;
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, var(--wc-vignette, 0.65))), repeating-linear-gradient(0deg, rgba(0, 0, 0, var(--wc-scanlines, 0.18)) 0px, rgba(0, 0, 0, var(--wc-scanlines, 0.18)) 1px, transparent 1px, transparent 3px);
+  mix-blend-mode: multiply;
+}
+"#
+    };
+}
+
 macro_rules! wc_cyber_base {
     () => {
+        concat!(
         r#"html {
   background-color: var(--wc-bg);
 }
@@ -16,15 +35,9 @@ body {
   font-family: var(--wc-font);
   line-height: 1.6;
 }
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 1000;
-  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.18) 0px, rgba(0, 0, 0, 0.18) 1px, transparent 1px, transparent 3px);
-}
-body::after {
+"#,
+        wc_cyber_crt!(),
+        r#"body::after {
   content: "";
   position: fixed;
   inset: 0;
@@ -89,6 +102,7 @@ img {
   max-width: 100%;
 }
 "#
+        )
     };
 }
 
@@ -166,6 +180,8 @@ macro_rules! wc_neon_night_vars {
   --wc-accent2: #ff2bd6;
   --wc-font: "Share Tech Mono", "Courier New", monospace;
   --wc-display: "Orbitron", "Share Tech Mono", monospace;
+  --wc-scanlines: 0.18;
+  --wc-vignette: 0.65;
 }"#
     };
 }
@@ -261,6 +277,51 @@ macro_rules! wc_cy_glitch_css {
   60% { clip-path: inset(84% 0 4% 0); }
   80% { clip-path: inset(4% 0 88% 0); }
   100% { clip-path: inset(50% 0 30% 0); }
+}
+"#
+    };
+}
+
+/// A heading that now and then flickers into cyan and magenta copies: the top half shifts
+/// left, the bottom half right, for a moment every few seconds.
+macro_rules! wc_cy_glitch_flash_css {
+    () => {
+        r#".cy-glitch-flash {
+  position: relative;
+  display: inline-block;
+  margin: 0;
+  color: var(--wc-fg, #d7e3ff);
+}
+.cy-glitch-flash::before, .cy-glitch-flash::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.cy-glitch-flash::before {
+  color: var(--wc-accent, #00f0ff);
+  transform: translate(-3px, 0);
+  clip-path: inset(0 0 55% 0);
+  animation: cy-glitch-flash 4s steps(1) infinite;
+}
+.cy-glitch-flash::after {
+  color: var(--wc-accent2, #ff2bd6);
+  transform: translate(3px, 0);
+  clip-path: inset(55% 0 0 0);
+  animation: cy-glitch-flash 5.3s steps(1) infinite;
+}
+@keyframes cy-glitch-flash {
+  0% { opacity: 0; }
+  90% { opacity: 1; }
+  92% { opacity: 0; }
+  95% { opacity: 1; }
+  97% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cy-glitch-flash::before, .cy-glitch-flash::after {
+    animation: none;
+  }
 }
 "#
     };

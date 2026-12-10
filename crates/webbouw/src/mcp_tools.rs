@@ -125,6 +125,11 @@ pub fn tools() -> Value {
          "inputSchema": page_only(json!({}), &[])},
         {"name": "apply_style_preset", "description": "Give the page a whole-site look: colours, fonts and base styles as CSS variables (--wc-bg, --wc-fg, --wc-accent, --wc-accent2, --wc-panel, --wc-font, --wc-display…). Replaces an earlier preset. The library's Cyberpunk and Retro blocks follow these colours.",
          "inputSchema": page_only(json!({"preset": {"type": "string", "enum": webbouw_core::presets::PRESETS.iter().map(|p| p.name).collect::<Vec<_>>()}}), &["preset"])},
+        {"name": "set_crt_effect", "description": "Turn the CRT screen of a Cyberpunk preset (scanlines and dark corners over the whole page) on or off, or set its strength. Needs a Cyberpunk preset on the page (apply_style_preset).",
+         "inputSchema": page_only(json!({
+            "enabled": {"type": "boolean", "description": "false turns both layers off; true without strengths uses the defaults (0.18 and 0.65)"},
+            "scanlines": {"type": "number", "minimum": 0, "maximum": 1, "description": "Darkness of the scanlines (--wc-scanlines)"},
+            "vignette": {"type": "number", "minimum": 0, "maximum": 1, "description": "Darkness of the corners (--wc-vignette)"}}), &[])},
         {"name": "insert_88x31_buttons", "description": "Insert a wall (side by side) or list (one per line, with the site name and text after it) of 88x31 retro link buttons. A button without an image is drawn as a text button.",
          "inputSchema": with_target(json!({
             "position": position,
@@ -774,6 +779,27 @@ impl WebbouwApp {
                 let sel = self.selected();
                 self.after_mcp_edit(sel);
                 done(format!("Applied the {} preset ({}).", p.name, p.description))
+            }
+            "set_crt_effect" => {
+                use webbouw_core::presets::Crt;
+                self.mcp_page_arg(a)?;
+                let cur = self.current_crt().ok_or("the page has no Cyberpunk style preset; apply one first with apply_style_preset")?;
+                let num = |k: &str| a.get(k).and_then(Value::as_f64).map(|v| v.clamp(0.0, 1.0) as f32);
+                let mut v = match a.get("enabled").and_then(Value::as_bool) {
+                    Some(false) => Crt::OFF,
+                    Some(true) if !cur.is_on() => Crt::DEFAULT,
+                    _ => cur,
+                };
+                if let Some(x) = num("scanlines") {
+                    v.scanlines = x;
+                }
+                if let Some(x) = num("vignette") {
+                    v.vignette = x;
+                }
+                self.set_crt(v);
+                let sel = self.selected();
+                self.after_mcp_edit(sel);
+                done(if v.is_on() { format!("CRT effect on: scanlines {:.2}, vignette {:.2}.", v.scanlines, v.vignette) } else { "CRT effect off.".to_string() })
             }
             "insert_88x31_buttons" => {
                 use webbouw_core::presets::{Button88, ButtonLayout, ButtonSet, TextStyle};

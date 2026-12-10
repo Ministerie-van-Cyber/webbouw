@@ -2,7 +2,8 @@
 
 use egui::{Color32, RichText, Ui, Vec2};
 use webbouw_core::dom::NodeId;
-use webbouw_core::presets::{self, Button88, ButtonLayout, ButtonSet, Preset, TextStyle};
+use webbouw_core::page::SheetSource;
+use webbouw_core::presets::{self, Button88, ButtonLayout, ButtonSet, Crt, Preset, TextStyle};
 
 use crate::app::WebbouwApp;
 
@@ -52,6 +53,53 @@ impl WebbouwApp {
         self.page().sheets().iter().rev().find_map(|s| presets::detect(&s.sheet))
     }
 
+    /// The stylesheet that holds the page's preset.
+    fn preset_sheet(&mut self) -> Option<SheetSource> {
+        self.page().sheets().iter().rev().find(|s| presets::detect(&s.sheet).is_some()).map(|s| s.source)
+    }
+
+    /// The CRT strength of the page's Cyberpunk preset, if it has one.
+    pub fn current_crt(&mut self) -> Option<Crt> {
+        if self.pages.is_empty() {
+            return None;
+        }
+        self.page().sheets().iter().rev().find_map(|s| presets::crt(&s.sheet))
+    }
+
+    /// Sets the CRT strength of the page's Cyberpunk preset (undoable; slider drags merge into
+    /// one step). Returns false when the page has no Cyberpunk preset.
+    pub fn set_crt(&mut self, value: Crt) -> bool {
+        if self.current_crt().is_none() {
+            return false;
+        }
+        let Some(src) = self.preset_sheet() else { return false };
+        self.page().checkpoint_coalesce("preset-crt", "CRT effect");
+        self.page().edit_sheet(src, |s| {
+            presets::set_crt(s, value);
+        });
+        self.page().touch();
+        true
+    }
+
+    fn crt_controls(&mut self, ui: &mut Ui) {
+        let Some(mut crt) = self.current_crt() else { return };
+        ui.separator();
+        let mut on = crt.is_on();
+        if ui.checkbox(&mut on, "CRT effect").on_hover_text("Scanlines and dark corners over the whole page, like an old monitor").changed() {
+            let v = if on { Crt::DEFAULT } else { Crt::OFF };
+            self.set_crt(v);
+            self.set_status(if on { "CRT effect on" } else { "CRT effect off" });
+            return;
+        }
+        let before = crt;
+        ui.add(egui::Slider::new(&mut crt.scanlines, 0.0..=0.6).step_by(0.01).text("Scanlines")).on_hover_text("Darkness of the lines (--wc-scanlines)");
+        ui.add(egui::Slider::new(&mut crt.vignette, 0.0..=1.0).step_by(0.01).text("Vignette")).on_hover_text("Darkness of the corners (--wc-vignette)");
+        if crt != before {
+            self.set_crt(crt);
+        }
+        ui.label(RichText::new("Shows in the live preview and the browser.").small().weak());
+    }
+
     pub fn style_presets_menu(&mut self, ui: &mut Ui) {
         let current = self.current_preset().map(|p| p.name);
         for (gi, group) in presets::GROUPS.iter().enumerate() {
@@ -67,6 +115,7 @@ impl WebbouwApp {
                 }
             }
         }
+        self.crt_controls(ui);
         ui.separator();
         ui.label(
             RichText::new("Sets colours, fonts and base styles in the page's stylesheet.\nThe Cyberpunk and Retro blocks follow the preset colours.")
