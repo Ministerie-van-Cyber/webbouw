@@ -249,7 +249,9 @@ pub struct WebbouwApp {
     /// Selection the side view last scrolled to.
     pub split_seen: Option<NodeId>,
     /// A column whose width is being dragged, and the span it would get.
-    pub col_drag: Option<(NodeId, u8)>,
+    pub col_drag: Option<(NodeId, u8, &'static str)>,
+    /// Span picker opened by clicking a column grip: column, breakpoint, position.
+    pub col_popup: Option<(NodeId, &'static str, egui::Pos2)>,
     /// Breakpoints of the active page: (revision, page index, list).
     pub breakpoints: Option<(u64, usize, Vec<webbouw_core::css::Breakpoint>)>,
     pub zoom: f32,
@@ -279,6 +281,20 @@ pub struct WebbouwApp {
     pub show_guides: bool,
     /// Paint full-screen effects such as the CRT screen on the canvas.
     pub show_screen_fx: bool,
+    /// Column overlay: every framework column shows the span that applies.
+    pub show_col_spans: bool,
+    /// The floating quick-class palette.
+    pub palette_open: bool,
+    /// Where to open the palette next (set by Shift twice).
+    pub palette_pos: Option<egui::Pos2>,
+    /// Palette in paint mode, and the class it paints with once one is chosen.
+    pub palette_paint: bool,
+    pub brush: Option<crate::ui_framework::Brush>,
+    /// One of the palette's menus was open last frame.
+    pub palette_menu_open: bool,
+    /// Shift twice: whether Shift was down last frame, and when it was last pressed alone.
+    shift_down: bool,
+    shift_tap: Option<Instant>,
     /// Repeat count typed with the digit keys, and when.
     pub repeat: Option<(u32, Instant)>,
     /// Breakpoint the framework controls edit ("" = all widths).
@@ -352,9 +368,18 @@ impl WebbouwApp {
             inline_edit: None,
             show_outlines: false,
             col_drag: None,
+            col_popup: None,
             repeat: None,
             show_guides: true,
             show_screen_fx: cc.storage.and_then(|s| eframe::get_value(s, "screen_fx")).unwrap_or(true),
+            palette_open: false,
+            palette_pos: None,
+            palette_paint: false,
+            brush: None,
+            palette_menu_open: false,
+            shift_down: false,
+            shift_tap: None,
+            show_col_spans: cc.storage.and_then(|s| eframe::get_value(s, "col_spans")).unwrap_or(false),
             fw_breakpoint: String::new(),
             confirm_quit: false,
             confirm_close: None,
@@ -1399,6 +1424,35 @@ impl WebbouwApp {
             egui::DragAndDrop::clear_payload(ctx);
             self.set_status("Drag cancelled");
         }
+        // Esc closes an open menu or picker first, without also selecting the parent.
+        let menu_open = self.palette_menu_open || self.col_popup.is_some() || ctx.memory(|m| m.any_popup_open());
+        // Esc stops painting with the quick palette.
+        if self.brush.is_some() && !menu_open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.brush = None;
+            self.set_status("Painting stopped");
+        }
+        // Shift twice (on its own) opens or closes the quick palette at the pointer.
+        let (shift, other) = ctx.input(|i| {
+            let other = i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::PointerButton { .. }));
+            (i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command, other)
+        });
+        if other {
+            self.shift_tap = None;
+        }
+        if shift && !self.shift_down && !typing {
+            if self.shift_tap.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+                self.shift_tap = None;
+                self.palette_open = !self.palette_open;
+                if self.palette_open {
+                    self.palette_pos = ctx.input(|i| i.pointer.hover_pos()).map(|p| p + egui::vec2(12.0, 12.0));
+                } else {
+                    self.brush = None;
+                }
+            } else {
+                self.shift_tap = Some(Instant::now());
+            }
+        }
+        self.shift_down = shift;
         if typing {
             return;
         }
@@ -1457,7 +1511,7 @@ impl WebbouwApp {
                     self.select(Some(n));
                     self.ps().scroll_to_selection = true;
                 }
-            } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft) || i.consume_key(Modifiers::NONE, Key::Escape)) {
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft) || (!menu_open && i.consume_key(Modifiers::NONE, Key::Escape))) {
                 let doc = &self.ps_ref().page.doc;
                 if let Some(p) = doc.parent(id).filter(|p| doc.is_element(*p)) {
                     self.select(Some(p));
@@ -1622,6 +1676,10 @@ impl WebbouwApp {
                 ui.checkbox(&mut self.show_code, "Code editor");
                 ui.checkbox(&mut self.show_outlines, "Element outlines");
                 ui.checkbox(&mut self.show_guides, "Layout guides (grid, columns, flex)");
+                ui.checkbox(&mut self.show_col_spans, "Column spans (Bootstrap / Tailwind grid)");
+                if ui.checkbox(&mut self.palette_open, "Quick classes palette\tShift Shift").changed() && !self.palette_open {
+                    self.brush = None;
+                }
                 ui.checkbox(&mut self.show_screen_fx, "Effects (CRT, glow, glitch)")
                     .on_hover_text("Show the page's CRT screen, text glow and glitch animations on the canvas. Turn off for precise work; the page itself keeps them.");
                 if ui.checkbox(&mut self.dark, "Dark theme").changed() {
@@ -1759,6 +1817,7 @@ impl WebbouwApp {
             ui.separator();
             ui.toggle_value(&mut self.show_code, "</> Code");
             ui.toggle_value(&mut self.show_outlines, "Outlines");
+            ui.toggle_value(&mut self.show_col_spans, "Cols").on_hover_text("Show every column with the span that applies at this width");
             ui.separator();
             if self.ai.settings.enabled {
                 let label = if self.ai.busy() { "✨ AI ●" } else { "✨ AI" };
@@ -2285,6 +2344,7 @@ impl eframe::App for WebbouwApp {
 
         self.dialogs(ctx);
         if !self.pages.is_empty() {
+            self.quick_palette(ctx);
             self.sync_preview();
             self.nietje_tick();
         }
@@ -2298,6 +2358,7 @@ impl eframe::App for WebbouwApp {
         eframe::set_value(storage, "recent", &self.recent);
         eframe::set_value(storage, "dark", &self.dark);
         eframe::set_value(storage, "screen_fx", &self.show_screen_fx);
+        eframe::set_value(storage, "col_spans", &self.show_col_spans);
         eframe::set_value(storage, "mcp", &self.mcp_enabled);
         eframe::set_value(storage, "nietje", &self.nietje.mode);
         eframe::set_value(storage, "ai", &self.ai.settings);

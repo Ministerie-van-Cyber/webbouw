@@ -36,7 +36,16 @@ connect over **MCP**, and **Nietje** keeps you company.
   duplicate and delete.
 - **Column width**: a selected Bootstrap column (or a Tailwind `grid-cols-12` child) has a grip
   on its right edge. Drag it to snap to 1–12 columns; it edits the class that sets the width at
-  the current page width (e.g. `col-md-3` → `col-md-5`).
+  the current page width (e.g. `col-md-3` → `col-md-5`). When that width comes from a smaller
+  screen size (say `col-sm-3` on a desktop-sized page), a second, white grip sets a width for
+  the current size only (`col-xl-5`) and leaves small screens alone. Click a grip to pick a span.
+- **Column spans** (View menu, or **Cols** in the toolbar): every column on the page gets a
+  light overlay with the span that applies at this width (`md-4`, `xl-3`, …).
+- **Quick classes palette** (press **Shift** twice, or View → Quick classes palette): a small
+  floating panel with common Bootstrap/Tailwind classes — text colour, fill, size, weight,
+  alignment, padding, margin, border, corners and shadow. In **Set** mode a choice changes the
+  selected element(s). In **Paint** mode you pick a class and then click elements on the page to
+  give each one that class; Esc stops painting.
 - **Several elements at once**: Ctrl+click on the canvas or in the tree adds to the selection,
   Shift+click in the tree selects a range. Dragging, deleting and duplicating then act on all
   of them; "Move selected into this" puts them inside the element you right-click.
@@ -294,6 +303,8 @@ webbouw [options] [page.html | site-folder]…
 | Ctrl+click / Shift+click | Add to the selection / select a range in the tree |
 | Alt while dropping | Drop a copy |
 | Esc while dragging | Cancel the drag |
+| Shift, Shift | Quick classes palette at the pointer |
+| Esc while painting | Stop painting with the palette |
 | Alt+↑ / Alt+↓ | Move element up / down |
 | ↑ ↓ ← → | Navigate the tree (parent / child / sibling) |
 | Enter / F2 | Edit text in place |

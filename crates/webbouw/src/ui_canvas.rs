@@ -319,64 +319,131 @@ impl WebbouwApp {
         page.can_place(dragged, child, pos).then_some((child, pos, rect))
     }
 
-    /// A grip on the right edge of a selected Bootstrap / Tailwind-grid column: drag it to
-    /// set the column's width in twelfths at the breakpoint the canvas is showing.
+    /// Grips on the right edge of a selected Bootstrap / Tailwind-grid column: drag one to
+    /// set the column's width in twelfths, click it to pick a span.
+    ///
+    /// The blue grip edits the class that sets the width at the size the canvas shows. When
+    /// that class belongs to a smaller breakpoint, a white grip below it sets a span for the
+    /// current breakpoint only, so smaller screens keep theirs.
     fn column_handle(&mut self, ui: &mut Ui, layout: &Layout, painter: &egui::Painter, origin: egui::Vec2) {
         use webbouw_core::frameworks::{self, ColumnKind, Framework};
         let Some(sel) = self.selected() else { return };
         let doc = &self.ps_ref().page.doc;
         let Some(kind) = frameworks::column_kind(doc, sel) else { return };
         let (Some(col), Some(row)) = (layout.box_of(sel), doc.parent(sel).and_then(|p| layout.box_of(p))) else { return };
+        let Some(el) = doc.element(sel).cloned() else { return };
         let col_r = col.rect.translate(origin);
         let row_r = row.rect.translate(origin);
         let inner_w = (row_r.width() - row.padding[1] - row.padding[3] - row.border[1] - row.border[3]).max(12.0);
         let unit = inner_w / 12.0;
         let vw = self.viewport().0;
         let fw = if kind == ColumnKind::Bootstrap { Framework::Bootstrap } else { Framework::Tailwind };
-        let el = doc.element(sel).cloned();
-        let bp = el.as_ref().map_or_else(|| frameworks::breakpoint_at(fw, vw), |e| frameworks::resize_breakpoint(e, kind, vw));
+        let here = frameworks::breakpoint_at(fw, vw);
+        let main_bp = frameworks::resize_breakpoint(&el, kind, vw);
+        let current = frameworks::column_span(&el, kind, vw);
+        let mut grips: Vec<(&'static str, bool)> = vec![(main_bp, true)];
+        if main_bp != here {
+            grips.push((here, false));
+        }
         let h = col_r.height().max(24.0);
-        let grip = Rect::from_center_size(pos2(col_r.max.x, col_r.min.y + h / 2.0), vec2(8.0, (h * 0.5).clamp(18.0, 60.0)));
-        let resp = ui.interact(grip, ui.id().with(("col_handle", sel)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        let active = resp.hovered() || resp.dragged();
-        painter.rect_filled(grip, 3.0, if active { ACCENT } else { ACCENT.gamma_multiply(0.75) });
-        for dy in [-4.0, 0.0, 4.0] {
-            painter.line_segment([grip.center() + vec2(-2.0, dy), grip.center() + vec2(2.0, dy)], Stroke::new(1.0_f32, Color32::WHITE));
-        }
-        let current = el.as_ref().and_then(|e| frameworks::column_span(e, kind, vw));
-        if resp.dragged() {
-            if let Some(p) = resp.interact_pointer_pos() {
-                let span = (((p.x - col_r.min.x) / unit).round() as i32).clamp(1, 12) as u8;
-                self.col_drag = Some((sel, span));
+        let gh = (h * if grips.len() > 1 { 0.32 } else { 0.5 }).clamp(16.0, 60.0);
+        let at = |bp: &str| if bp.is_empty() { "all widths".to_string() } else { format!("{bp} and up") };
+        for (i, (bp, primary)) in grips.iter().copied().enumerate() {
+            let cy = if grips.len() > 1 { col_r.min.y + h * (0.3 + 0.4 * i as f32) } else { col_r.min.y + h / 2.0 };
+            let grip = Rect::from_center_size(pos2(col_r.max.x, cy), vec2(8.0, gh));
+            let resp = ui.interact(grip, ui.id().with(("col_handle", sel, i)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            let active = resp.hovered() || resp.dragged();
+            let (fill, line) = if primary {
+                (if active { ACCENT } else { ACCENT.gamma_multiply(0.75) }, Color32::WHITE)
+            } else {
+                (if active { Color32::WHITE } else { Color32::from_gray(235) }, ACCENT)
+            };
+            painter.rect_filled(grip, 3.0, fill);
+            if !primary {
+                painter.rect_stroke(grip, 3.0, Stroke::new(1.0_f32, ACCENT), StrokeKind::Inside);
             }
-        }
-        if let Some((n, span)) = self.col_drag.filter(|(n, _)| *n == sel) {
-            let preview = Rect::from_min_size(col_r.min, vec2(unit * span as f32, h));
-            painter.rect_filled(preview, 0.0, ACCENT.gamma_multiply(0.12));
-            painter.rect_stroke(preview, 0.0, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
-            let mut probe = el.clone().unwrap_or_else(|| webbouw_core::dom::Element::new("div"));
-            let class = frameworks::set_column_span(&mut probe, kind, bp, span);
-            let galley = painter.layout_no_wrap(format!("{class}  ·  {span}/12"), FontId::proportional(12.0), Color32::WHITE);
-            let label = Rect::from_center_size(preview.center(), galley.size() + vec2(10.0, 4.0));
-            painter.rect_filled(label, 3.0, ACCENT);
-            painter.galley(label.min + vec2(5.0, 2.0), galley, Color32::WHITE);
-            if resp.drag_stopped() {
-                self.col_drag = None;
-                if current != Some(span) || el.as_ref().is_some_and(|e| !e.has_class(&class)) {
-                    self.page().checkpoint("Column width");
-                    if let Some(e) = self.page().doc.element_mut(n) {
-                        frameworks::set_column_span(e, kind, bp, span);
-                    }
-                    self.page().touch();
-                    let at = if bp.is_empty() { "all widths".to_string() } else { format!("{bp} and up") };
-                    self.set_status(format!("Column set to {class} ({span}/12, {at})"));
+            for dy in [-4.0, 0.0, 4.0] {
+                painter.line_segment([grip.center() + vec2(-2.0, dy), grip.center() + vec2(2.0, dy)], Stroke::new(1.0_f32, line));
+            }
+            if resp.dragged() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    let span = (((p.x - col_r.min.x) / unit).round() as i32).clamp(1, 12) as u8;
+                    self.col_drag = Some((sel, span, bp));
                 }
             }
-        } else if resp.hovered() {
-            let at = if bp.is_empty() { "all widths".to_string() } else { format!("{bp} and up") };
-            let now = current.map_or("auto".to_string(), |n| format!("{n}/12"));
-            resp.on_hover_text(format!("Drag to change the column width ({now}) for {at}"));
+            if resp.clicked() {
+                self.col_popup = Some((sel, bp, grip.right_center() + vec2(6.0, 0.0)));
+            }
+            if self.col_drag.is_some_and(|(n, _, b)| n == sel && b == bp) {
+                let (_, span, _) = self.col_drag.unwrap();
+                let preview = Rect::from_min_size(col_r.min, vec2(unit * span as f32, h));
+                painter.rect_filled(preview, 0.0, ACCENT.gamma_multiply(0.12));
+                painter.rect_stroke(preview, 0.0, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
+                let mut probe = el.clone();
+                let class = frameworks::set_column_span(&mut probe, kind, bp, span);
+                let galley = painter.layout_no_wrap(format!("{class}  ·  {span}/12"), FontId::proportional(12.0), Color32::WHITE);
+                let label = Rect::from_center_size(preview.center(), galley.size() + vec2(10.0, 4.0));
+                painter.rect_filled(label, 3.0, ACCENT);
+                painter.galley(label.min + vec2(5.0, 2.0), galley, Color32::WHITE);
+                if resp.drag_stopped() {
+                    self.col_drag = None;
+                    self.set_span(sel, kind, bp, span);
+                }
+            } else if resp.hovered() {
+                let now = current.map_or("auto".to_string(), |n| format!("{n}/12"));
+                let tip = if primary {
+                    format!("Drag to change the column width ({now}) for {}. Click to pick a span.", at(bp))
+                } else {
+                    format!("This width comes from a smaller screen size. Drag to set a width for {} only. Click to pick a span.", at(bp))
+                };
+                resp.on_hover_text(tip);
+            }
         }
+        // Span picker after clicking a grip.
+        if let Some((n, bp, pos)) = self.col_popup.filter(|(n, _, _)| *n == sel) {
+            let mut close = false;
+            let area = egui::Area::new(ui.id().with("col_popup")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(egui::RichText::new(format!("Column width, {}", at(bp))).small().strong());
+                    let cur = frameworks::governing_span(&el, kind, vw).filter(|(b, _)| *b == bp).map(|(_, s)| s);
+                    egui::Grid::new("col_spans").spacing([2.0, 2.0]).show(ui, |ui| {
+                        for span in 1..=12u8 {
+                            if ui.selectable_label(cur == Some(span), format!("{span:>2}")).on_hover_text(format!("{span}/12")).clicked() {
+                                self.set_span(n, kind, bp, span);
+                                close = true;
+                            }
+                            if span % 6 == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                });
+            });
+            let pressed_outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+            if close || pressed_outside || ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.col_popup = None;
+            }
+        } else if self.col_popup.is_some() {
+            self.col_popup = None;
+        }
+    }
+
+    /// Sets a column span as one undo step and says so in the status bar.
+    fn set_span(&mut self, n: NodeId, kind: webbouw_core::frameworks::ColumnKind, bp: &str, span: u8) {
+        use webbouw_core::frameworks;
+        let Some(el) = self.ps_ref().page.doc.element(n).cloned() else { return };
+        let mut probe = el.clone();
+        let class = frameworks::set_column_span(&mut probe, kind, bp, span);
+        if probe.classes().eq(el.classes()) {
+            return;
+        }
+        self.page().checkpoint("Column width");
+        if let Some(e) = self.page().doc.element_mut(n) {
+            frameworks::set_column_span(e, kind, bp, span);
+        }
+        self.page().touch();
+        let at = if bp.is_empty() { "all widths".to_string() } else { format!("{bp} and up") };
+        self.set_status(format!("Column set to {class} ({span}/12, {at})"));
     }
 
     /// Quick actions on the selected element, at its top right corner: drag to move, select
@@ -558,6 +625,29 @@ impl WebbouwApp {
                 }
             }
 
+            // Column spans: every framework column with the span that applies at this width.
+            if self.show_col_spans {
+                use webbouw_core::frameworks;
+                let doc = &self.ps_ref().page.doc;
+                let vw = self.viewport().0;
+                for b in &layout.boxes {
+                    let Some(kind) = frameworks::column_kind(doc, b.node) else { continue };
+                    let Some(el) = doc.element(b.node) else { continue };
+                    let r = to_screen(b.rect);
+                    page_painter.rect_filled(r, 0.0, GUIDE.gamma_multiply(0.10));
+                    page_painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, GUIDE.gamma_multiply(0.45)), StrokeKind::Inside);
+                    let label = match frameworks::governing_span(el, kind, vw) {
+                        Some(("", n)) => format!("{n}"),
+                        Some((bp, n)) => format!("{bp}-{n}"),
+                        None => "auto".to_string(),
+                    };
+                    let galley = page_painter.layout_no_wrap(label, FontId::proportional(10.0), Color32::WHITE);
+                    let tag = Rect::from_min_size(pos2(r.max.x - galley.size().x - 7.0, r.min.y + 1.0), galley.size() + vec2(6.0, 2.0));
+                    page_painter.rect_filled(tag, 2.0, GUIDE.gamma_multiply(0.85));
+                    page_painter.galley(tag.min + vec2(3.0, 1.0), galley, Color32::WHITE);
+                }
+            }
+
             // Components and editable areas.
             {
                 let doc = &self.ps_ref().page.doc;
@@ -686,7 +776,10 @@ impl WebbouwApp {
                 }
             }
 
-            // Clicks (Ctrl+click adds to the selection).
+            if self.brush.is_some() && response.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            // Clicks (Ctrl+click adds to the selection; with a palette brush, paints).
             if response.clicked() {
                 if let Some(p) = response.interact_pointer_pos() {
                     let hit = layout.hit(to_page(p)).map(|h| h.node);
@@ -694,6 +787,7 @@ impl WebbouwApp {
                         self.commit_inline_edit();
                     }
                     match hit {
+                        Some(h) if self.brush.is_some() => self.paint_with_brush(h),
                         Some(h) if ctx.input(|i| i.modifiers.command) && !self.is_structural(h) => self.ps().toggle_selected(h),
                         _ => self.select(hit),
                     }
