@@ -965,6 +965,8 @@ impl WebbouwApp {
         crate::ui_tree::MenuExtras {
             ai_enabled: self.ai.settings.enabled,
             ai_prompts: if self.ai.settings.enabled { self.ai.settings.prompts.iter().map(|p| p.name.clone()).collect() } else { Vec::new() },
+            selected: if self.pages.is_empty() { 0 } else { self.ps_ref().selection().len() },
+            hidden: false,
         }
     }
 

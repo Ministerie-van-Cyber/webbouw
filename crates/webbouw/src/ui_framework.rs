@@ -342,17 +342,90 @@ fn swatch(ui: &mut Ui, c: Color32, size: f32) -> egui::Response {
     resp
 }
 
+/// Colour swatches for a colour group; returns the choice (`Some(None)` = none).
+fn color_choices(ui: &mut Ui, fw: Framework, grp: &Group, gbp: &str) -> Option<Option<String>> {
+    let mut pick = None;
+    ui.set_min_width(200.0);
+    if ui.small_button("None").clicked() {
+        pick = Some(None);
+    }
+    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+    match fw {
+        Framework::Bootstrap => {
+            ui.horizontal_wrapped(|ui| {
+                for v in grp.values {
+                    if swatch(ui, bs_color(v), 20.0).on_hover_text(format!("{}-{v}", grp.stem)).clicked() {
+                        pick = Some(Some(class_for(fw, grp, gbp, v)));
+                    }
+                }
+            });
+        }
+        Framework::Tailwind => {
+            ui.horizontal(|ui| {
+                for v in ["white", "black", "transparent"] {
+                    if swatch(ui, tw_color(v), 14.0).on_hover_text(class_for(fw, grp, gbp, v)).clicked() {
+                        pick = Some(Some(class_for(fw, grp, gbp, v)));
+                    }
+                }
+            });
+            for (hue, shades) in PALETTE {
+                ui.horizontal(|ui| {
+                    for (s, _) in shades {
+                        let v = format!("{hue}-{s}");
+                        if swatch(ui, tw_color(&v), 14.0).on_hover_text(class_for(fw, grp, gbp, &v)).clicked() {
+                            pick = Some(Some(class_for(fw, grp, gbp, &v)));
+                        }
+                    }
+                });
+            }
+        }
+    }
+    pick
+}
+
+/// The page's framework, Tailwind first when both are linked.
+fn page_framework(doc: &webbouw_core::Document) -> Option<Framework> {
+    if frameworks::uses(doc, Framework::Tailwind) {
+        Some(Framework::Tailwind)
+    } else if frameworks::uses(doc, Framework::Bootstrap) {
+        Some(Framework::Bootstrap)
+    } else {
+        None
+    }
+}
+
+/// A class chosen in the quick palette's paint mode, added to each element clicked.
+#[derive(Clone)]
+pub struct Brush {
+    pub label: String,
+    /// Every class of the group: these are removed first.
+    pub all: Vec<String>,
+    pub class: Option<String>,
+}
+
+/// The groups the quick palette offers, with short names, by their label in the panel.
+const QUICK: &[(&str, &str)] = &[
+    ("Text colour", "Text"),
+    ("Background", "Fill"),
+    ("Size", "Size"),
+    ("Weight", "Weight"),
+    ("Text align", "Align"),
+    ("Padding", "Padding"),
+    ("Margin", "Margin"),
+    ("Border", "Border"),
+    ("Rounded", "Corners"),
+    ("Shadow", "Shadow"),
+];
+
+fn find_group(sections: &'static [Section], label: &str) -> Option<&'static Group> {
+    sections.iter().flat_map(|s| s.groups.iter()).find(|g| g.label == label)
+}
+
 impl WebbouwApp {
     /// Bootstrap / Tailwind controls in the Element panel, when the page uses a framework.
     pub fn framework_controls(&mut self, ui: &mut Ui, id: NodeId) {
         let doc = &self.ps_ref().page.doc;
-        let fw = if frameworks::uses(doc, Framework::Tailwind) {
-            Framework::Tailwind
-        } else if frameworks::uses(doc, Framework::Bootstrap) {
-            Framework::Bootstrap
-        } else {
-            return;
-        };
+        let Some(fw) = page_framework(doc) else { return };
         let Some(el) = doc.element(id).cloned() else { return };
         if matches!(el.tag.as_str(), "html" | "head" | "body" | "script" | "style" | "meta" | "link" | "title") {
             return;
@@ -427,44 +500,9 @@ impl WebbouwApp {
                                         ui.memory_mut(|m| m.toggle_popup(popup));
                                     }
                                     egui::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                                        ui.set_min_width(200.0);
-                                        if ui.small_button("None").clicked() {
-                                            pick = Some(None);
+                                        if let Some(p) = color_choices(ui, fw, grp, gbp) {
+                                            pick = Some(p);
                                             ui.memory_mut(|m| m.close_popup());
-                                        }
-                                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                                        match fw {
-                                            Framework::Bootstrap => {
-                                                ui.horizontal_wrapped(|ui| {
-                                                    for v in grp.values {
-                                                        if swatch(ui, bs_color(v), 20.0).on_hover_text(format!("{}-{v}", grp.stem)).clicked() {
-                                                            pick = Some(Some(class_for(fw, grp, gbp, v)));
-                                                            ui.memory_mut(|m| m.close_popup());
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                            Framework::Tailwind => {
-                                                ui.horizontal(|ui| {
-                                                    for v in ["white", "black", "transparent"] {
-                                                        if swatch(ui, tw_color(v), 14.0).on_hover_text(class_for(fw, grp, gbp, v)).clicked() {
-                                                            pick = Some(Some(class_for(fw, grp, gbp, v)));
-                                                            ui.memory_mut(|m| m.close_popup());
-                                                        }
-                                                    }
-                                                });
-                                                for (hue, shades) in PALETTE {
-                                                    ui.horizontal(|ui| {
-                                                        for (s, _) in shades {
-                                                            let v = format!("{hue}-{s}");
-                                                            if swatch(ui, tw_color(&v), 14.0).on_hover_text(class_for(fw, grp, gbp, &v)).clicked() {
-                                                                pick = Some(Some(class_for(fw, grp, gbp, &v)));
-                                                                ui.memory_mut(|m| m.close_popup());
-                                                            }
-                                                        }
-                                                    });
-                                                }
-                                            }
                                         }
                                     });
                                 });
@@ -479,17 +517,142 @@ impl WebbouwApp {
             }
         });
         if let Some((label, all, new)) = change {
-            self.page().checkpoint(&format!("{}: {label}", fw.name()));
-            if let Some(e) = self.page().doc.element_mut(id) {
-                for c in &all {
+            self.apply_class_group(&[id], &format!("{}: {label}", fw.name()), &all, new.as_deref());
+        }
+    }
+
+    /// The floating quick palette: common framework classes for the selection ("Set"), or a
+    /// brush that adds a class to every element you click ("Paint"). Shift twice opens it at
+    /// the pointer.
+    pub fn quick_palette(&mut self, ctx: &egui::Context) {
+        if !self.palette_open {
+            self.palette_menu_open = false;
+            return;
+        }
+        let Some(fw) = self.pages.get(self.active).and_then(|ps| page_framework(&ps.page.doc)) else {
+            self.palette_open = false;
+            self.brush = None;
+            self.set_status("The quick palette needs a page that uses Bootstrap or Tailwind");
+            return;
+        };
+        let sections = match fw {
+            Framework::Bootstrap => BOOTSTRAP,
+            Framework::Tailwind => TAILWIND,
+        };
+        let sel = self.selected();
+        let el = sel.and_then(|s| self.ps_ref().page.doc.element(s).cloned());
+        let bp = self.fw_breakpoint.clone();
+        let mut open = true;
+        let mut pick: Option<(String, Vec<String>, Option<String>)> = None;
+        let mut win = egui::Window::new("Quick classes").id(egui::Id::new("quick_palette")).open(&mut open).resizable(false).collapsible(false).default_width(330.0);
+        if let Some(p) = self.palette_pos.take() {
+            win = win.current_pos(p);
+        }
+        let mut menu_open = false;
+        win.show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let paint = self.brush.is_some() || self.palette_paint;
+                if ui.selectable_label(!paint, "Set").on_hover_text("Clicking a class changes the selected element(s)").clicked() {
+                    self.palette_paint = false;
+                    self.brush = None;
+                }
+                if ui.selectable_label(paint, "Paint").on_hover_text("Pick a class, then click elements on the page to add it. Esc stops.").clicked() {
+                    self.palette_paint = true;
+                }
+                ui.separator();
+                let at = if bp.is_empty() { "all widths".to_string() } else { format!("{bp} and up") };
+                ui.label(RichText::new(format!("{} · {at}", fw.name())).small().weak())
+                    .on_hover_text("Responsive classes use the breakpoint chosen under Bootstrap/Tailwind classes in the Element panel");
+            });
+            if let Some(b) = &self.brush {
+                let what = b.class.clone().unwrap_or_else(|| format!("no {}", b.label.to_lowercase()));
+                ui.label(RichText::new(format!("Painting {what}: click elements on the page")).small().color(ui.visuals().warn_fg_color));
+            } else if !self.palette_paint && el.is_none() {
+                ui.label(RichText::new("Select an element, or switch to Paint").small().weak());
+            }
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                for (label, short) in QUICK {
+                    let Some(grp) = find_group(sections, label) else { continue };
+                    let gbp = if grp.responsive { bp.as_str() } else { "" };
+                    let cur = el.as_ref().and_then(|e| current(fw, grp, gbp, e));
+                    let all: Vec<String> = values_of(fw, grp).iter().map(|v| class_for(fw, grp, gbp, v)).collect();
+                    let text = match &cur {
+                        Some(v) if v.is_empty() => format!("{short}: on"),
+                        Some(v) => format!("{short}: {v}"),
+                        None => short.to_string(),
+                    };
+                    let text = if cur.is_some() { RichText::new(text).strong() } else { RichText::new(text) };
+                    // (egui reports an open menu only when it closes, so note it from inside.)
+                    ui.menu_button(text, |ui| {
+                        menu_open = true;
+                        let choice = match grp.kind {
+                            Kind::Color => color_choices(ui, fw, grp, gbp),
+                            Kind::List => {
+                                let mut c = None;
+                                if ui.selectable_label(cur.is_none(), "–  none").clicked() {
+                                    c = Some(None);
+                                }
+                                for v in grp.values {
+                                    let class = class_for(fw, grp, gbp, v);
+                                    let t = if v.is_empty() { format!("on  ({class})") } else { format!("{v}  ({class})") };
+                                    if ui.selectable_label(cur.as_deref() == Some(*v), RichText::new(t).small()).clicked() {
+                                        c = Some(Some(class));
+                                    }
+                                }
+                                c
+                            }
+                        };
+                        if let Some(c) = choice {
+                            pick = Some((label.to_string(), all.clone(), c));
+                            ui.close_menu();
+                        }
+                    });
+                }
+            });
+        });
+        self.palette_menu_open = menu_open;
+        if !open {
+            self.palette_open = false;
+            self.brush = None;
+        }
+        let Some((label, all, class)) = pick else { return };
+        if self.palette_paint {
+            let what = class.clone().unwrap_or_else(|| format!("no {}", label.to_lowercase()));
+            self.set_status(format!("Paint: click elements to apply {what} (Esc stops)"));
+            self.brush = Some(Brush { label, all, class });
+        } else if let Some(s) = sel {
+            let ids = self.targets(s);
+            self.apply_class_group(&ids, &format!("{}: {label}", fw.name()), &all, class.as_deref());
+        }
+    }
+
+    /// Applies the paint brush to an element the user clicked.
+    pub fn paint_with_brush(&mut self, id: NodeId) {
+        let Some(b) = self.brush.clone() else { return };
+        if self.is_structural(id) {
+            return;
+        }
+        self.apply_class_group(&[id], &format!("Paint {}", b.label.to_lowercase()), &b.all, b.class.as_deref());
+        let label = self.ps_ref().page.doc.label(id);
+        self.set_status(format!("Painted {label} (Esc stops painting)"));
+    }
+
+    /// Replaces any class of `all` on each element by `new` (or just removes them), as one
+    /// undo step.
+    pub fn apply_class_group(&mut self, ids: &[NodeId], label: &str, all: &[String], new: Option<&str>) {
+        self.page().checkpoint(label);
+        for id in ids {
+            if let Some(e) = self.page().doc.element_mut(*id) {
+                for c in all {
                     e.remove_class(c);
                 }
-                if let Some(n) = &new {
+                if let Some(n) = new {
                     e.add_class(n);
                 }
             }
-            self.page().touch();
         }
+        self.page().touch();
     }
 }
 

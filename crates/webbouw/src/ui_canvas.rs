@@ -264,6 +264,13 @@ impl WebbouwApp {
                 return None;
             }
         }
+        // Over a row, flex or grid container but between its children (a gap, an empty
+        // column): aim at the nearest child, so dropping between and into columns works.
+        if layout.box_of(node).is_some_and(|b| b.horizontal_children) && !matches!(doc.tag(node), Some("body" | "html")) {
+            if let Some(r) = self.column_target(layout, node, p, dragged) {
+                return Some(r);
+            }
+        }
         let tag = doc.tag(node).unwrap_or("");
         let structural = matches!(tag, "body" | "html" | "head");
         let text_like = doc.has_only_inline_content(node) && !doc.text_content(node).trim().is_empty();
@@ -289,6 +296,239 @@ impl WebbouwApp {
             return None;
         }
         Some((node, pos, rect))
+    }
+
+    /// The drop position among the children of a horizontal container, from the child
+    /// nearest to `p`: inside it when it is empty, otherwise before or after it.
+    fn column_target(&self, layout: &Layout, row: NodeId, p: Pos2, dragged: Option<NodeId>) -> Option<(NodeId, InsertPosition, Rect)> {
+        let page = &self.ps_ref().page;
+        let doc = &page.doc;
+        let kids: Vec<(NodeId, Rect)> = doc.element_children(row).filter(|c| Some(*c) != dragged).filter_map(|c| layout.box_of(c).map(|b| (c, b.rect))).collect();
+        // Rows wrap: a child on the pointer's line counts more than one beside it.
+        let dist = |r: &Rect| {
+            let dx = (r.min.x - p.x).max(p.x - r.max.x).max(0.0);
+            let dy = (r.min.y - p.y).max(p.y - r.max.y).max(0.0);
+            dx + dy * 4.0
+        };
+        let (child, rect) = kids.into_iter().min_by(|a, b| dist(&a.1).total_cmp(&dist(&b.1)))?;
+        let empty = doc.children(child).iter().all(|c| !doc.is_element(*c) && doc.text_content(*c).trim().is_empty());
+        if empty && rect.x_range().contains(p.x) && page.can_place(dragged, child, InsertPosition::Inside) {
+            return Some((child, InsertPosition::Inside, rect));
+        }
+        let pos = if p.x < rect.center().x { InsertPosition::Before } else { InsertPosition::After };
+        page.can_place(dragged, child, pos).then_some((child, pos, rect))
+    }
+
+    /// Grips on the right edge of a selected Bootstrap / Tailwind-grid column: drag one to
+    /// set the column's width in twelfths, click it to pick a span.
+    ///
+    /// The blue grip edits the class that sets the width at the size the canvas shows. When
+    /// that class belongs to a smaller breakpoint, a white grip below it sets a span for the
+    /// current breakpoint only, so smaller screens keep theirs.
+    fn column_handle(&mut self, ui: &mut Ui, layout: &Layout, painter: &egui::Painter, origin: egui::Vec2) {
+        use webbouw_core::frameworks::{self, ColumnKind, Framework};
+        let Some(sel) = self.selected() else { return };
+        let doc = &self.ps_ref().page.doc;
+        let Some(kind) = frameworks::column_kind(doc, sel) else { return };
+        let (Some(col), Some(row)) = (layout.box_of(sel), doc.parent(sel).and_then(|p| layout.box_of(p))) else { return };
+        let Some(el) = doc.element(sel).cloned() else { return };
+        let col_r = col.rect.translate(origin);
+        let row_r = row.rect.translate(origin);
+        let inner_w = (row_r.width() - row.padding[1] - row.padding[3] - row.border[1] - row.border[3]).max(12.0);
+        let unit = inner_w / 12.0;
+        let vw = self.viewport().0;
+        let fw = if kind == ColumnKind::Bootstrap { Framework::Bootstrap } else { Framework::Tailwind };
+        let here = frameworks::breakpoint_at(fw, vw);
+        let main_bp = frameworks::resize_breakpoint(&el, kind, vw);
+        let current = frameworks::column_span(&el, kind, vw);
+        let mut grips: Vec<(&'static str, bool)> = vec![(main_bp, true)];
+        if main_bp != here {
+            grips.push((here, false));
+        }
+        let h = col_r.height().max(24.0);
+        let gh = (h * if grips.len() > 1 { 0.32 } else { 0.5 }).clamp(16.0, 60.0);
+        let at = |bp: &str| if bp.is_empty() { "all widths".to_string() } else { format!("{bp} and up") };
+        for (i, (bp, primary)) in grips.iter().copied().enumerate() {
+            let cy = if grips.len() > 1 { col_r.min.y + h * (0.3 + 0.4 * i as f32) } else { col_r.min.y + h / 2.0 };
+            let grip = Rect::from_center_size(pos2(col_r.max.x, cy), vec2(8.0, gh));
+            let resp = ui.interact(grip, ui.id().with(("col_handle", sel, i)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            let active = resp.hovered() || resp.dragged();
+            let (fill, line) = if primary {
+                (if active { ACCENT } else { ACCENT.gamma_multiply(0.75) }, Color32::WHITE)
+            } else {
+                (if active { Color32::WHITE } else { Color32::from_gray(235) }, ACCENT)
+            };
+            painter.rect_filled(grip, 3.0, fill);
+            if !primary {
+                painter.rect_stroke(grip, 3.0, Stroke::new(1.0_f32, ACCENT), StrokeKind::Inside);
+            }
+            for dy in [-4.0, 0.0, 4.0] {
+                painter.line_segment([grip.center() + vec2(-2.0, dy), grip.center() + vec2(2.0, dy)], Stroke::new(1.0_f32, line));
+            }
+            if resp.dragged() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    let span = (((p.x - col_r.min.x) / unit).round() as i32).clamp(1, 12) as u8;
+                    self.col_drag = Some((sel, span, bp));
+                }
+            }
+            if resp.clicked() {
+                self.col_popup = Some((sel, bp, grip.right_center() + vec2(6.0, 0.0)));
+            }
+            if self.col_drag.is_some_and(|(n, _, b)| n == sel && b == bp) {
+                let (_, span, _) = self.col_drag.unwrap();
+                let preview = Rect::from_min_size(col_r.min, vec2(unit * span as f32, h));
+                painter.rect_filled(preview, 0.0, ACCENT.gamma_multiply(0.12));
+                painter.rect_stroke(preview, 0.0, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
+                let mut probe = el.clone();
+                let class = frameworks::set_column_span(&mut probe, kind, bp, span);
+                let galley = painter.layout_no_wrap(format!("{class}  ·  {span}/12"), FontId::proportional(12.0), Color32::WHITE);
+                let label = Rect::from_center_size(preview.center(), galley.size() + vec2(10.0, 4.0));
+                painter.rect_filled(label, 3.0, ACCENT);
+                painter.galley(label.min + vec2(5.0, 2.0), galley, Color32::WHITE);
+                if resp.drag_stopped() {
+                    self.col_drag = None;
+                    self.set_span(sel, kind, bp, span);
+                }
+            } else if resp.hovered() {
+                let now = current.map_or("auto".to_string(), |n| format!("{n}/12"));
+                let tip = if primary {
+                    format!("Drag to change the column width ({now}) for {}. Click to pick a span.", at(bp))
+                } else {
+                    format!("This width comes from a smaller screen size. Drag to set a width for {} only. Click to pick a span.", at(bp))
+                };
+                resp.on_hover_text(tip);
+            }
+        }
+        // Span picker after clicking a grip.
+        if let Some((n, bp, pos)) = self.col_popup.filter(|(n, _, _)| *n == sel) {
+            let mut close = false;
+            let area = egui::Area::new(ui.id().with("col_popup")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(egui::RichText::new(format!("Column width, {}", at(bp))).small().strong());
+                    let cur = frameworks::governing_span(&el, kind, vw).filter(|(b, _)| *b == bp).map(|(_, s)| s);
+                    egui::Grid::new("col_spans").spacing([2.0, 2.0]).show(ui, |ui| {
+                        for span in 1..=12u8 {
+                            if ui.selectable_label(cur == Some(span), format!("{span:>2}")).on_hover_text(format!("{span}/12")).clicked() {
+                                self.set_span(n, kind, bp, span);
+                                close = true;
+                            }
+                            if span % 6 == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                });
+            });
+            let pressed_outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+            if close || pressed_outside || ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.col_popup = None;
+            }
+        } else if self.col_popup.is_some() {
+            self.col_popup = None;
+        }
+    }
+
+    /// Sets a column span as one undo step and says so in the status bar.
+    fn set_span(&mut self, n: NodeId, kind: webbouw_core::frameworks::ColumnKind, bp: &str, span: u8) {
+        use webbouw_core::frameworks;
+        let Some(el) = self.ps_ref().page.doc.element(n).cloned() else { return };
+        let mut probe = el.clone();
+        let class = frameworks::set_column_span(&mut probe, kind, bp, span);
+        if probe.classes().eq(el.classes()) {
+            return;
+        }
+        self.page().checkpoint("Column width");
+        if let Some(e) = self.page().doc.element_mut(n) {
+            frameworks::set_column_span(e, kind, bp, span);
+        }
+        self.page().touch();
+        let at = if bp.is_empty() { "all widths".to_string() } else { format!("{bp} and up") };
+        self.set_status(format!("Column set to {class} ({span}/12, {at})"));
+    }
+
+    /// Quick actions on the selected element, at its top right corner: drag to move, select
+    /// the parent, move up / down, duplicate and delete.
+    fn selection_toolbar(&mut self, ui: &mut Ui, painter: &egui::Painter, sel: NodeId, r: Rect) {
+        if self.is_structural(sel) {
+            return;
+        }
+        #[derive(Clone, Copy, PartialEq)]
+        enum A {
+            Grab,
+            Parent,
+            Up,
+            Down,
+            Duplicate,
+            Delete,
+        }
+        let items: [(A, &str, &str); 6] = [
+            (A::Grab, "✥", "Drag to move (Alt: copy)"),
+            (A::Parent, "⬉", "Select parent (Esc)"),
+            (A::Up, "▲", "Move up (Alt+↑)"),
+            (A::Down, "▼", "Move down (Alt+↓)"),
+            (A::Duplicate, "⧉", "Duplicate (Ctrl+D)"),
+            (A::Delete, "🗑", "Delete (Del)"),
+        ];
+        let size = vec2(20.0, 18.0);
+        let w = size.x * items.len() as f32;
+        let mut pos = pos2((r.max.x - w).max(r.min.x), r.min.y - size.y);
+        // The tag badge sits at the top-left: go below narrow elements so both stay readable.
+        if r.width() < w + 110.0 || pos.y < painter.clip_rect().min.y {
+            pos.y = r.max.y.min(painter.clip_rect().max.y - size.y);
+        }
+        let bar = Rect::from_min_size(pos, vec2(w, size.y));
+        painter.rect_filled(bar, 3.0, Color32::from_rgb(30, 34, 44));
+        let mut act = None;
+        for (i, (a, icon, tip)) in items.iter().enumerate() {
+            let br = Rect::from_min_size(pos + vec2(size.x * i as f32, 0.0), size);
+            let sense = if *a == A::Grab { Sense::click_and_drag() } else { Sense::click() };
+            let resp = ui.interact(br, ui.id().with(("seltool", i)), sense);
+            if resp.hovered() {
+                painter.rect_filled(br.shrink(1.0), 2.0, ACCENT);
+            }
+            let color = if *a == A::Delete && resp.hovered() { Color32::from_rgb(255, 210, 210) } else { Color32::WHITE };
+            let c = br.center();
+            match a {
+                // Drawn by hand: these shapes are missing from the bundled fonts.
+                A::Grab => {
+                    for dx in [-3.0, 3.0] {
+                        for dy in [-4.0, 0.0, 4.0] {
+                            painter.circle_filled(c + vec2(dx, dy), 1.3, color);
+                        }
+                    }
+                }
+                A::Duplicate => {
+                    let st = Stroke::new(1.2_f32, color);
+                    painter.rect_stroke(Rect::from_center_size(c + vec2(-1.5, -1.5), vec2(8.0, 8.0)), 1.0, st, StrokeKind::Middle);
+                    painter.rect_filled(Rect::from_center_size(c + vec2(1.5, 1.5), vec2(8.0, 8.0)), 1.0, Color32::from_rgb(30, 34, 44));
+                    painter.rect_stroke(Rect::from_center_size(c + vec2(1.5, 1.5), vec2(8.0, 8.0)), 1.0, st, StrokeKind::Middle);
+                }
+                _ => {
+                    painter.text(c, Align2::CENTER_CENTER, *icon, FontId::proportional(12.0), color);
+                }
+            }
+            let resp = resp.on_hover_text(*tip);
+            if *a == A::Grab {
+                if resp.drag_started() {
+                    egui::DragAndDrop::set_payload(ui.ctx(), DragPayload::Node(sel));
+                }
+            } else if resp.clicked() {
+                act = Some(*a);
+            }
+        }
+        match act {
+            Some(A::Parent) => {
+                let doc = &self.ps_ref().page.doc;
+                if let Some(p) = doc.parent(sel).filter(|p| doc.is_element(*p)) {
+                    self.select(Some(p));
+                }
+            }
+            Some(A::Up) => self.move_sibling(sel, true),
+            Some(A::Down) => self.move_sibling(sel, false),
+            Some(A::Duplicate) => self.duplicate(sel),
+            Some(A::Delete) => self.delete(sel),
+            _ => {}
+        }
     }
 
     fn main_canvas(&mut self, ui: &mut Ui) {
@@ -385,6 +625,29 @@ impl WebbouwApp {
                 }
             }
 
+            // Column spans: every framework column with the span that applies at this width.
+            if self.show_col_spans {
+                use webbouw_core::frameworks;
+                let doc = &self.ps_ref().page.doc;
+                let vw = self.viewport().0;
+                for b in &layout.boxes {
+                    let Some(kind) = frameworks::column_kind(doc, b.node) else { continue };
+                    let Some(el) = doc.element(b.node) else { continue };
+                    let r = to_screen(b.rect);
+                    page_painter.rect_filled(r, 0.0, GUIDE.gamma_multiply(0.10));
+                    page_painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, GUIDE.gamma_multiply(0.45)), StrokeKind::Inside);
+                    let label = match frameworks::governing_span(el, kind, vw) {
+                        Some(("", n)) => format!("{n}"),
+                        Some((bp, n)) => format!("{bp}-{n}"),
+                        None => "auto".to_string(),
+                    };
+                    let galley = page_painter.layout_no_wrap(label, FontId::proportional(10.0), Color32::WHITE);
+                    let tag = Rect::from_min_size(pos2(r.max.x - galley.size().x - 7.0, r.min.y + 1.0), galley.size() + vec2(6.0, 2.0));
+                    page_painter.rect_filled(tag, 2.0, GUIDE.gamma_multiply(0.85));
+                    page_painter.galley(tag.min + vec2(3.0, 1.0), galley, Color32::WHITE);
+                }
+            }
+
             // Components and editable areas.
             {
                 let doc = &self.ps_ref().page.doc;
@@ -421,6 +684,15 @@ impl WebbouwApp {
                 }
             }
 
+            // More selected elements.
+            for n in self.ps_ref().extra.clone() {
+                if let Some(b) = layout.box_of(n) {
+                    let r = to_screen(b.rect);
+                    page_painter.rect_stroke(r, 0.0, Stroke::new(2.0_f32, ACCENT.gamma_multiply(0.7)), StrokeKind::Outside);
+                    badge(&painter, r, &self.ps_ref().page.doc.label(n), ACCENT.gamma_multiply(0.7));
+                }
+            }
+
             // Selection with box model.
             if let Some(sel) = self.selected() {
                 if let Some(b) = layout.box_of(sel) {
@@ -438,6 +710,9 @@ impl WebbouwApp {
                     page_painter.rect_stroke(r, 0.0, Stroke::new(2.0_f32, ACCENT), StrokeKind::Outside);
                     let label = format!("{}  {}×{}", self.ps_ref().page.doc.label(sel), (b.rect.width() / self.zoom).round(), (b.rect.height() / self.zoom).round());
                     badge(&painter, r, &label, ACCENT);
+                    if dragging.is_none() && self.inline_edit.is_none() {
+                        self.selection_toolbar(ui, &painter, sel, r);
+                    }
                 }
             }
 
@@ -448,11 +723,21 @@ impl WebbouwApp {
                 }
             }
 
+            // Column width handle.
+            if dragging.is_none() {
+                self.column_handle(ui, &layout, &painter, origin.to_vec2());
+            }
+
             // Drag & drop.
             if let (Some(payload), Some(p)) = (dragging.as_deref().copied(), pointer) {
                 let dragged = if let DragPayload::Node(n) = payload { Some(n) } else { None };
                 if let Some((target, pos, trect)) = self.drop_target(&layout, to_page(p), dragged) {
-                    let r = to_screen(trect);
+                    let copy = dragged.is_some() && ctx.input(|i| i.modifiers.alt);
+                    let mut r = to_screen(trect);
+                    // Empty elements have no height: show a drop zone anyway.
+                    if r.height() < 16.0 {
+                        r = Rect::from_min_size(r.min, vec2(r.width(), 16.0));
+                    }
                     let horizontal = {
                         let doc = &self.ps_ref().page.doc;
                         doc.parent(target).and_then(|par| layout.box_of(par)).map_or(false, |b| b.horizontal_children)
@@ -482,22 +767,30 @@ impl WebbouwApp {
                         InsertPosition::After => "after",
                         _ => "inside",
                     };
-                    badge(&painter, r, &format!("{what} {}", self.ps_ref().page.doc.label(target)), Color32::from_rgb(230, 120, 0));
+                    let verb = if copy { "copy " } else { "" };
+                    badge(&painter, r, &format!("{verb}{what} {}", self.ps_ref().page.doc.label(target)), Color32::from_rgb(230, 120, 0));
                     if ctx.input(|i| i.pointer.any_released()) {
                         egui::DragAndDrop::clear_payload(&ctx);
-                        self.handle_drop(payload, target, pos);
+                        self.handle_drop(payload, target, pos, copy);
                     }
                 }
             }
 
-            // Clicks.
+            if self.brush.is_some() && response.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            // Clicks (Ctrl+click adds to the selection; with a palette brush, paints).
             if response.clicked() {
                 if let Some(p) = response.interact_pointer_pos() {
                     let hit = layout.hit(to_page(p)).map(|h| h.node);
                     if self.inline_edit.is_some() {
                         self.commit_inline_edit();
                     }
-                    self.select(hit);
+                    match hit {
+                        Some(h) if self.brush.is_some() => self.paint_with_brush(h),
+                        Some(h) if ctx.input(|i| i.modifiers.command) && !self.is_structural(h) => self.ps().toggle_selected(h),
+                        _ => self.select(hit),
+                    }
                 }
             }
             if response.double_clicked() {
@@ -512,17 +805,26 @@ impl WebbouwApp {
             if response.secondary_clicked() {
                 if let Some(p) = response.interact_pointer_pos() {
                     let hit = layout.hit(to_page(p)).map(|h| h.node);
-                    self.select(hit);
+                    // Right-clicking keeps a multiple selection, for "Move selected into this".
+                    let keep = hit.is_some_and(|h| self.ps_ref().selection().len() > 1 && !self.ps_ref().selection().contains(&h));
+                    if !keep && !hit.is_some_and(|h| self.ps_ref().extra.contains(&h)) {
+                        self.select(hit);
+                    }
                     self.context_node = hit;
                 }
             }
             if response.drag_started() {
-                if let Some(p) = response.interact_pointer_pos() {
+                // Pick up what was under the pointer when the button went down, not where it
+                // is once the drag threshold is passed.
+                if let Some(p) = ctx.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos()) {
                     if let Some(h) = layout.hit(to_page(p)) {
                         let node = h.node;
                         let doc = &self.ps_ref().page.doc;
                         if !matches!(doc.tag(node), Some("html" | "body" | "head")) {
-                            self.select(Some(node));
+                            // Dragging one of several selected elements moves them all.
+                            if !self.ps_ref().selection().contains(&node) {
+                                self.select(Some(node));
+                            }
                             egui::DragAndDrop::set_payload(&ctx, DragPayload::Node(node));
                         }
                     }
@@ -534,7 +836,8 @@ impl WebbouwApp {
                     ui.label(egui::RichText::new(self.ps_ref().page.doc.label(n)).strong());
                     ui.separator();
                 }
-                let extras = self.menu_extras();
+                let mut extras = self.menu_extras();
+                extras.hidden = node.is_some_and(|n| self.ps_ref().hidden.contains(&n));
                 let comp = node.map(|n| crate::ui_tree::CompInfo::of(&self.ps_ref().page.doc, n)).unwrap_or_default();
                 if let Some(cmd) = crate::ui_tree::element_commands(ui, node.is_some(), &extras, &comp) {
                     if let Some(n) = node {

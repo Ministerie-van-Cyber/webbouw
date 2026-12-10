@@ -22,6 +22,10 @@ pub enum ElementCommand {
     MoveDown,
     Wrap(&'static str),
     Unwrap,
+    ChangeTag(&'static str),
+    SplitParent,
+    MergeSelectedInto,
+    ToggleHidden,
     SaveAsBlock,
     /// Run saved AI prompt `n` on the element.
     AskAi(usize),
@@ -40,6 +44,10 @@ pub struct MenuExtras {
     /// Names of the saved AI prompts; empty when the AI assistant is off.
     pub ai_prompts: Vec<String>,
     pub ai_enabled: bool,
+    /// How many elements are selected.
+    pub selected: usize,
+    /// The element is hidden on the canvas.
+    pub hidden: bool,
 }
 
 /// Shows element commands in a menu; returns the chosen one.
@@ -81,6 +89,28 @@ pub fn element_commands(ui: &mut Ui, enabled: bool, extras: &MenuExtras, comp: &
         });
         if ui.button("Unwrap (keep children)").clicked() {
             out = Some(Unwrap);
+            ui.close_menu();
+        }
+        ui.menu_button("Change tag to", |ui| {
+            for tag in ["div", "section", "article", "header", "footer", "nav", "aside", "main", "p", "h1", "h2", "h3", "h4", "span", "a", "button", "li", "blockquote"] {
+                if ui.button(format!("<{tag}>")).clicked() {
+                    out = Some(ChangeTag(tag));
+                    ui.close_menu();
+                }
+            }
+        });
+        if ui.button("Split parent here").on_hover_text("This element and the ones after it move into a copy of the parent").clicked() {
+            out = Some(SplitParent);
+            ui.close_menu();
+        }
+        let merge = ui.add_enabled(extras.selected > 1, egui::Button::new("Move selected into this"));
+        if merge.on_hover_text("Select elements with Ctrl+click first; they are moved to the end of this element").clicked() {
+            out = Some(MergeSelectedInto);
+            ui.close_menu();
+        }
+        let label = if extras.hidden { "Show on canvas" } else { "Hide on canvas" };
+        if ui.button(label).on_hover_text("Only in Webbouw, to get it out of the way; the page is not changed").clicked() {
+            out = Some(ToggleHidden);
             ui.close_menu();
         }
         ui.separator();
@@ -167,8 +197,15 @@ impl WebbouwApp {
                     self.set_status("Clipboard is empty");
                 }
             }
-            Duplicate => self.duplicate(id),
-            Delete => self.delete(id),
+            Duplicate => {
+                let n = self.take_repeat();
+                self.duplicate_selected(id, n);
+            }
+            Delete => self.delete_selected(id),
+            ChangeTag(tag) => self.change_tag(id, tag),
+            SplitParent => self.split_parent(id),
+            MergeSelectedInto => self.merge_selected_into(id),
+            ToggleHidden => self.toggle_hidden(id),
             MoveUp => self.move_sibling(id, true),
             MoveDown => self.move_sibling(id, false),
             Wrap(tag) => self.wrap(id, tag),
@@ -199,7 +236,7 @@ impl WebbouwApp {
         egui::ScrollArea::both().auto_shrink([false, false]).id_salt(("tree", self.active)).show(ui, |ui| {
             let ps = self.ps_ref();
             let doc = &ps.page.doc;
-            let ctx = TreeCtx { doc, expanded: &ps.expanded, selected, hovered: hovered_canvas, scroll, extras: &extras };
+            let ctx = TreeCtx { doc, expanded: &ps.expanded, selected, extra: &ps.extra, hidden: &ps.hidden, hovered: hovered_canvas, scroll, extras: &extras };
             for c in doc.children(doc.root()).to_vec() {
                 if doc.is_element(c) {
                     tree_node(ui, &ctx, c, 0, &mut actions);
@@ -214,14 +251,22 @@ impl WebbouwApp {
             }
         }
         if let Some(s) = actions.select {
-            self.select(Some(s));
+            let m = ui.input(|i| i.modifiers);
+            if m.command {
+                self.ps().toggle_selected(s);
+            } else if m.shift && selected.is_some() {
+                self.select_range(selected.unwrap(), s);
+            } else {
+                self.select(Some(s));
+            }
             self.ps().scroll_to_selection = true;
         }
         if let Some(h) = actions.hover {
             self.ps().hovered = Some(h);
         }
         if let Some((payload, target, pos)) = actions.drop {
-            self.handle_drop(payload, target, pos);
+            let copy = ui.input(|i| i.modifiers.alt);
+            self.handle_drop(payload, target, pos, copy);
         }
         if let Some((cmd, id)) = actions.command {
             self.apply_command(cmd, id);
@@ -242,6 +287,8 @@ struct TreeCtx<'a> {
     doc: &'a Document,
     expanded: &'a std::collections::HashSet<NodeId>,
     selected: Option<NodeId>,
+    extra: &'a [NodeId],
+    hidden: &'a std::collections::HashSet<NodeId>,
     hovered: Option<NodeId>,
     scroll: bool,
     extras: &'a MenuExtras,
@@ -270,6 +317,9 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
     let is_sel = cx.selected == Some(id);
+    if !is_sel && cx.extra.contains(&id) {
+        painter.rect_filled(rect, 2.0, ACCENT.gamma_multiply(0.28));
+    }
     if is_sel {
         painter.rect_filled(rect, 2.0, ACCENT.gamma_multiply(0.45));
         if cx.scroll {
@@ -311,6 +361,12 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
             job.append(&format!("  {short}"), 0.0, egui::TextFormat::simple(FontId::proportional(12.0), visuals.weak_text_color()));
         }
     }
+    if cx.hidden.contains(&id) {
+        job.append("  (hidden)", 0.0, egui::TextFormat::simple(FontId::proportional(11.0), visuals.weak_text_color()));
+        for s in &mut job.sections {
+            s.format.color = s.format.color.gamma_multiply(0.5);
+        }
+    }
     let galley = ui.fonts(|f| f.layout_job(job));
     painter.galley(pos2(x0 + 16.0, rect.center().y - galley.size().y / 2.0), galley, visuals.text_color());
 
@@ -328,14 +384,15 @@ fn tree_node(ui: &mut Ui, cx: &TreeCtx, id: NodeId, depth: usize, actions: &mut 
     if resp.double_clicked() && has_kids {
         actions.toggle = Some(id);
     }
-    if resp.secondary_clicked() {
+    if resp.secondary_clicked() && cx.selected != Some(id) && !cx.extra.contains(&id) {
         actions.select = Some(id);
     }
     resp.context_menu(|ui| {
         ui.label(RichText::new(doc.label(id)).strong());
         ui.separator();
         let comp = CompInfo::of(doc, id);
-        if let Some(cmd) = element_commands(ui, true, cx.extras, &comp) {
+        let extras = MenuExtras { hidden: cx.hidden.contains(&id), ..cx.extras.clone() };
+        if let Some(cmd) = element_commands(ui, true, &extras, &comp) {
             actions.command = Some((cmd, id));
         }
     });
