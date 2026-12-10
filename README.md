@@ -29,7 +29,21 @@ connect over **MCP**, and **Nietje** keeps you company.
   columns, and a flex container its items.
 - **Select & edit**: click, hover badges, box-model view, double-click to edit text in place,
   context menus, drag and drop on the canvas and in the tree.
-- **DOM tree**: move, duplicate, wrap/unwrap, cut/copy/paste.
+- **Drag and drop**: an orange line shows where an element lands. Over a row, the drop goes
+  before, after or into the column under the pointer (empty columns too). Hold **Alt** to drop
+  a copy instead of moving, press **Esc** to cancel.
+- **Selection toolbar** above the selected element: drag handle, select parent, move up/down,
+  duplicate and delete.
+- **Column width**: a selected Bootstrap column (or a Tailwind `grid-cols-12` child) has a grip
+  on its right edge. Drag it to snap to 1–12 columns; it edits the class that sets the width at
+  the current page width (e.g. `col-md-3` → `col-md-5`).
+- **Several elements at once**: Ctrl+click on the canvas or in the tree adds to the selection,
+  Shift+click in the tree selects a range. Dragging, deleting and duplicating then act on all
+  of them; "Move selected into this" puts them inside the element you right-click.
+- **Repeat count**: type a number before Ctrl+D or an insert from the library to make that many
+  copies (e.g. `3` then Ctrl+D).
+- **DOM tree**: move, duplicate, wrap/unwrap, cut/copy/paste, change tag, split the parent at
+  an element, and hide an element on the canvas while you work around it (the file keeps it).
 - **Library** of building blocks (text, layout, forms, media, sections) and page templates
   (Landing, Article, Portfolio). The CSS a block needs is added automatically.
 - **Element panel**: tag, id, classes, attributes, links, images, inner HTML.
@@ -275,8 +289,11 @@ webbouw [options] [page.html | site-folder]…
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+F | Find & replace |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste element |
-| Ctrl+D | Duplicate |
-| Delete | Delete element |
+| Ctrl+D | Duplicate (type a number first for several copies) |
+| Delete | Delete element(s) |
+| Ctrl+click / Shift+click | Add to the selection / select a range in the tree |
+| Alt while dropping | Drop a copy |
+| Esc while dragging | Cancel the drag |
 | Alt+↑ / Alt+↓ | Move element up / down |
 | ↑ ↓ ← → | Navigate the tree (parent / child / sibling) |
 | Enter / F2 | Edit text in place |

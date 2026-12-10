@@ -114,6 +114,10 @@ pub struct LayoutKey {
 pub struct PageState {
     pub page: Page,
     pub selected: Option<NodeId>,
+    /// More selected elements (Ctrl+click), besides `selected`.
+    pub extra: Vec<NodeId>,
+    /// Elements hidden on the canvas only (not in the saved page).
+    pub hidden: HashSet<NodeId>,
     pub hovered: Option<NodeId>,
     pub expanded: HashSet<NodeId>,
     pub layout: Option<(LayoutKey, Arc<Layout>)>,
@@ -142,6 +146,8 @@ impl PageState {
         Self {
             page,
             selected: None,
+            extra: Vec::new(),
+            hidden: HashSet::new(),
             hovered: None,
             expanded,
             layout: None,
@@ -160,10 +166,37 @@ impl PageState {
             self.scroll_to_selection_tree = true;
         }
         self.selected = id;
+        self.extra.clear();
         if let Some(id) = id {
             let anc: Vec<NodeId> = self.page.doc.ancestors(id).collect();
             self.expanded.extend(anc);
         }
+    }
+}
+
+impl PageState {
+    /// Adds an element to the selection, or takes it out (Ctrl+click).
+    pub fn toggle_selected(&mut self, id: NodeId) {
+        if self.selected.is_none() {
+            self.select(Some(id));
+        } else if self.selected == Some(id) {
+            self.selected = if self.extra.is_empty() { None } else { Some(self.extra.remove(0)) };
+        } else if let Some(i) = self.extra.iter().position(|n| *n == id) {
+            self.extra.remove(i);
+        } else {
+            self.extra.push(id);
+        }
+    }
+
+    /// All selected elements in document order, without ones inside another selected one.
+    pub fn selection(&self) -> Vec<NodeId> {
+        let doc = &self.page.doc;
+        let mut all: Vec<NodeId> = self.selected.into_iter().chain(self.extra.iter().copied()).filter(|n| doc.exists(*n)).collect();
+        all.dedup();
+        let order = doc.descendants(doc.root());
+        all.sort_by_key(|n| order.iter().position(|o| o == n).unwrap_or(usize::MAX));
+        let outer: Vec<NodeId> = all.iter().copied().filter(|n| !all.iter().any(|a| a != n && doc.is_ancestor_of(*a, *n))).collect();
+        outer
     }
 }
 
@@ -215,6 +248,8 @@ pub struct WebbouwApp {
     pub split_width: Option<f32>,
     /// Selection the side view last scrolled to.
     pub split_seen: Option<NodeId>,
+    /// A column whose width is being dragged, and the span it would get.
+    pub col_drag: Option<(NodeId, u8)>,
     /// Breakpoints of the active page: (revision, page index, list).
     pub breakpoints: Option<(u64, usize, Vec<webbouw_core::css::Breakpoint>)>,
     pub zoom: f32,
@@ -244,6 +279,8 @@ pub struct WebbouwApp {
     pub show_guides: bool,
     /// Paint full-screen effects such as the CRT screen on the canvas.
     pub show_screen_fx: bool,
+    /// Repeat count typed with the digit keys, and when.
+    pub repeat: Option<(u32, Instant)>,
     /// Breakpoint the framework controls edit ("" = all widths).
     pub fw_breakpoint: String,
     pub confirm_quit: bool,
@@ -314,6 +351,8 @@ impl WebbouwApp {
             recent,
             inline_edit: None,
             show_outlines: false,
+            col_drag: None,
+            repeat: None,
             show_guides: true,
             show_screen_fx: cc.storage.and_then(|s| eframe::get_value(s, "screen_fx")).unwrap_or(true),
             fw_breakpoint: String::new(),
@@ -406,7 +445,13 @@ impl WebbouwApp {
         }
         let sheets: Vec<css::Stylesheet> = ps.page.sheets().iter().map(|s| s.sheet.clone()).collect();
         let refs: Vec<&css::Stylesheet> = sheets.iter().collect();
-        let styles = Arc::new(style::compute_styles(&ps.page.doc, &refs, vp).map);
+        let mut map = style::compute_styles(&ps.page.doc, &refs, vp).map;
+        for h in &ps.hidden {
+            if let Some(s) = map.get_mut(h) {
+                s.display = style::Display::None;
+            }
+        }
+        let styles = Arc::new(map);
         if ps.styles.len() >= 4 {
             ps.styles.remove(0);
         }
@@ -725,6 +770,142 @@ impl WebbouwApp {
         matches!(doc.tag(id), Some("html" | "head" | "body")) || doc.parent(id) == Some(doc.root()) || id == doc.root()
     }
 
+    /// The elements an edit command works on: the whole selection when `id` is part of it,
+    /// else just `id`.
+    pub fn targets(&self, id: NodeId) -> Vec<NodeId> {
+        let sel = self.ps_ref().selection();
+        if sel.len() > 1 && sel.contains(&id) {
+            sel.into_iter().filter(|n| !self.is_structural(*n)).collect()
+        } else {
+            vec![id]
+        }
+    }
+
+    /// Selects `from`, `to` and the siblings between them (Shift+click in the tree).
+    pub fn select_range(&mut self, from: NodeId, to: NodeId) {
+        let doc = &self.ps_ref().page.doc;
+        let (pa, pb) = (doc.parent(from), doc.parent(to));
+        if pa.is_none() || pa != pb {
+            self.ps().toggle_selected(to);
+            return;
+        }
+        let sibs: Vec<NodeId> = doc.element_children(pa.unwrap()).collect();
+        let (Some(i), Some(j)) = (sibs.iter().position(|n| *n == from), sibs.iter().position(|n| *n == to)) else { return };
+        let (lo, hi) = (i.min(j), i.max(j));
+        let ps = self.ps();
+        ps.extra = sibs[lo..=hi].iter().copied().filter(|n| *n != from).collect();
+    }
+
+    /// Deletes the selection (or `id`).
+    pub fn delete_selected(&mut self, id: NodeId) {
+        let t = self.targets(id);
+        if t.len() < 2 {
+            return self.delete(id);
+        }
+        self.page().checkpoint(&format!("Delete {} elements", t.len()));
+        let parent = self.ps_ref().page.doc.parent(t[0]);
+        for n in &t {
+            self.page().doc.remove(*n);
+        }
+        self.page().touch();
+        self.select(parent);
+    }
+
+    /// Duplicates the selection (or `id`), `times` copies each; the copies are selected.
+    pub fn duplicate_selected(&mut self, id: NodeId, times: u32) {
+        let t = self.targets(id);
+        if t.iter().any(|n| self.is_structural(*n)) {
+            return;
+        }
+        let times = times.max(1);
+        self.page().checkpoint(if t.len() > 1 || times > 1 { "Duplicate elements" } else { "Duplicate" });
+        let mut copies = Vec::new();
+        for n in &t {
+            let mut anchor = *n;
+            for _ in 0..times {
+                let c = self.page().doc.duplicate(*n);
+                self.page().doc.insert_after(anchor, c);
+                anchor = c;
+                copies.push(c);
+            }
+        }
+        self.page().touch();
+        self.select(copies.first().copied());
+        for c in copies.iter().skip(1) {
+            self.ps().extra.push(*c);
+        }
+        if copies.len() > 1 {
+            self.set_status(format!("Made {} copies", copies.len()));
+        }
+    }
+
+    /// Changes an element's tag, keeping its attributes and content.
+    pub fn change_tag(&mut self, id: NodeId, tag: &str) {
+        if self.is_structural(id) || self.ps_ref().page.doc.tag(id) == Some(tag) {
+            return;
+        }
+        self.page().checkpoint(&format!("Change to <{tag}>"));
+        if let Some(e) = self.page().doc.element_mut(id) {
+            e.tag = tag.to_string();
+        }
+        self.page().touch();
+    }
+
+    /// Splits the parent of `id`: `id` and everything after it move into a copy of the parent
+    /// placed right after it.
+    pub fn split_parent(&mut self, id: NodeId) {
+        let doc = &self.ps_ref().page.doc;
+        let Some(parent) = doc.parent(id).filter(|p| doc.is_element(*p) && !self.is_structural(*p)) else {
+            self.set_status("This element's parent can't be split");
+            return;
+        };
+        let kids = doc.children(parent).to_vec();
+        let Some(i) = kids.iter().position(|k| *k == id) else { return };
+        if i == 0 {
+            self.set_status("Nothing before this element: the parent stays as it is");
+            return;
+        }
+        self.page().checkpoint("Split parent");
+        let copy = self.page().doc.duplicate(parent);
+        for c in self.page().doc.children(copy).to_vec() {
+            self.page().doc.remove(c);
+        }
+        self.page().doc.insert_after(parent, copy);
+        for k in &kids[i..] {
+            self.page().doc.append(copy, *k);
+        }
+        self.page().touch();
+        self.select(Some(copy));
+    }
+
+    /// Moves every other selected element into `target`, at the end.
+    pub fn merge_selected_into(&mut self, target: NodeId) {
+        let doc = &self.ps_ref().page.doc;
+        let nodes: Vec<NodeId> = self.ps_ref().selection().into_iter().filter(|n| *n != target && !doc.is_ancestor_of(*n, target) && !self.is_structural(*n)).collect();
+        if nodes.is_empty() || !self.ps_ref().page.can_place(None, target, InsertPosition::Inside) {
+            self.set_status("Select the elements to merge first (Ctrl+click), then right-click where they should go");
+            return;
+        }
+        self.page().checkpoint("Merge into element");
+        self.page().place(&nodes, target, InsertPosition::Inside);
+        self.page().touch();
+        self.select(Some(target));
+    }
+
+    /// Hides an element on the canvas only, or shows it again.
+    pub fn toggle_hidden(&mut self, id: NodeId) {
+        let ps = self.ps();
+        if !ps.hidden.remove(&id) {
+            ps.hidden.insert(id);
+        }
+        ps.styles.clear();
+        ps.layout = None;
+        ps.layout2 = None;
+        ps.overlay.clear();
+        let hidden = ps.hidden.contains(&id);
+        self.set_status(if hidden { "Hidden on the canvas (the page itself is unchanged)" } else { "Shown on the canvas again" });
+    }
+
     pub fn delete(&mut self, id: NodeId) {
         if self.is_structural(id) {
             self.set_status("The html, head and body elements can't be removed");
@@ -848,7 +1029,9 @@ impl WebbouwApp {
 
     pub fn insert_block(&mut self, idx: usize, target: Option<NodeId>, pos: Option<InsertPosition>) {
         let block = &BLOCKS[idx];
-        self.insert_snippet(block.name, block.html, block.css, block.framework(), target, pos);
+        for _ in 0..self.take_repeat() {
+            self.insert_snippet(block.name, block.html, block.css, block.framework(), target, pos);
+        }
     }
 
     /// Inserts HTML (plus the CSS rules it needs and, optionally, a framework) at the target.
@@ -939,14 +1122,43 @@ impl WebbouwApp {
             self.set_status("Can't move an element there");
             return;
         }
-        self.page().checkpoint("Move element");
-        self.page().place(&[node], target, pos);
+        let mut nodes = self.targets(node);
+        nodes.retain(|n| *n != target && !self.ps_ref().page.doc.is_ancestor_of(*n, target));
+        let keep = self.ps_ref().selection();
+        self.page().checkpoint(if nodes.len() > 1 { "Move elements" } else { "Move element" });
+        self.page().place(&nodes, target, pos);
         self.page().touch();
         self.select(Some(node));
+        if keep.len() > 1 {
+            self.ps().extra = keep.into_iter().filter(|n| *n != node).collect();
+        }
     }
 
-    pub fn handle_drop(&mut self, payload: DragPayload, target: NodeId, pos: InsertPosition) {
+    /// The repeat count for the next duplicate or insert (1 when none was typed).
+    pub fn take_repeat(&mut self) -> u32 {
+        self.repeat.take().filter(|(_, t)| t.elapsed().as_secs_f32() <= 4.0).map_or(1, |(n, _)| n.max(1))
+    }
+
+    /// Puts a copy of `node` at the position (Alt + drag).
+    pub fn copy_node_to(&mut self, node: NodeId, target: NodeId, pos: InsertPosition) {
+        if self.is_structural(node) || !self.ps_ref().page.can_place(None, target, pos) {
+            return;
+        }
+        let nodes = self.targets(node);
+        self.page().checkpoint(if nodes.len() > 1 { "Copy elements" } else { "Copy element" });
+        let copies: Vec<NodeId> = nodes.iter().map(|n| self.page().doc.duplicate(*n)).collect();
+        self.page().place(&copies, target, pos);
+        self.page().touch();
+        self.select(copies.first().copied());
+        for c in copies.iter().skip(1) {
+            self.ps().extra.push(*c);
+        }
+    }
+
+    /// Drops a dragged item; `copy` (Alt held) copies an element instead of moving it.
+    pub fn handle_drop(&mut self, payload: DragPayload, target: NodeId, pos: InsertPosition, copy: bool) {
         match payload {
+            DragPayload::Node(n) if copy => self.copy_node_to(n, target, pos),
             DragPayload::Node(n) => self.move_node(n, target, pos),
             DragPayload::Block(i) => self.insert_block(i, Some(target), Some(pos)),
             DragPayload::MyBlock(i) => self.insert_my_block(i, Some(target), Some(pos)),
@@ -1182,6 +1394,11 @@ impl WebbouwApp {
             self.zoom = 1.0;
             self.fit = false;
         }
+        // Esc aborts a drag & drop.
+        if egui::DragAndDrop::has_any_payload(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            egui::DragAndDrop::clear_payload(ctx);
+            self.set_status("Drag cancelled");
+        }
         if typing {
             return;
         }
@@ -1191,13 +1408,28 @@ impl WebbouwApp {
         if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::Z))) {
             self.undo();
         }
+        // Repeat count: digits typed before Duplicate or an insert make that many copies.
+        let digits = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        for (d, k) in digits.iter().enumerate() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, *k)) {
+                let fresh = self.repeat.is_none_or(|(_, t)| t.elapsed().as_secs_f32() > 4.0);
+                let cur = if fresh { 0 } else { self.repeat.map_or(0, |r| r.0) };
+                let n = (cur * 10 + d as u32).min(100);
+                self.repeat = Some((n, Instant::now()));
+                self.set_status(format!("×{n}: the next Duplicate (Ctrl+D) or insert makes {n} copies"));
+            }
+        }
+        if self.repeat.is_some_and(|(_, t)| t.elapsed().as_secs_f32() > 4.0) {
+            self.repeat = None;
+        }
         let sel = self.selected();
         if let Some(id) = sel {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)) {
-                self.delete(id);
+                self.delete_selected(id);
             }
             if ctx.input_mut(|i| i.consume_shortcut(&sc(cmd, Key::D))) {
-                self.duplicate(id);
+                let n = self.take_repeat();
+                self.duplicate_selected(id, n);
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowUp)) {
                 self.move_sibling(id, true);
@@ -1587,8 +1819,12 @@ impl WebbouwApp {
                 if let Some(c) = clicked {
                     self.select(Some(c));
                 }
+                let more = self.ps_ref().extra.len();
+                if more > 0 {
+                    ui.label(RichText::new(format!("  + {more} more selected (Ctrl+click to change)")).small().color(crate::ui_canvas::ACCENT));
+                }
             } else {
-                ui.label(RichText::new("No element selected – click an element on the page").weak().small());
+                ui.label(RichText::new("No element selected – click an element on the page (Ctrl+click for more)").weak().small());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (w, h) = self.viewport();
@@ -2080,6 +2316,26 @@ pub fn mbtn(text: &str) -> egui::Button<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiple_selection_is_ordered_and_skips_nested() {
+        let page = Page::from_html("<div class=\"row\"><div id=\"a\"><p>x</p></div><div id=\"b\"></div><div id=\"c\"></div></div>", None);
+        let mut ps = PageState::new(page);
+        let doc = &ps.page.doc;
+        let divs = doc.find_all(doc.root(), "div");
+        let (a, b, c) = (divs[1], divs[2], divs[3]);
+        let p = doc.find_all(doc.root(), "p")[0];
+        ps.select(Some(c));
+        ps.toggle_selected(a);
+        ps.toggle_selected(p);
+        assert_eq!(ps.selection(), vec![a, c], "in page order, the p inside a is dropped");
+        ps.toggle_selected(c);
+        assert_eq!(ps.selected, Some(a));
+        ps.toggle_selected(b);
+        assert_eq!(ps.selection(), vec![a, b]);
+        ps.select(Some(b));
+        assert!(ps.extra.is_empty());
+    }
 
     #[test]
     fn editing_a_glitch_heading_updates_its_copies() {

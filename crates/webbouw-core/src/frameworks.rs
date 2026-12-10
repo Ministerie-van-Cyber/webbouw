@@ -83,3 +83,150 @@ pub fn ensure(page: &mut Page, fw: Framework) -> bool {
     page.touch();
     true
 }
+
+// ---------------------------------------------------------------------------------------------
+// Column widths (for dragging a column's edge on the canvas)
+// ---------------------------------------------------------------------------------------------
+
+/// Breakpoints with their minimum widths: Bootstrap's and Tailwind's defaults.
+fn breakpoints(fw: Framework) -> &'static [(&'static str, f32)] {
+    match fw {
+        Framework::Bootstrap => &[("", 0.0), ("sm", 576.0), ("md", 768.0), ("lg", 992.0), ("xl", 1200.0), ("xxl", 1400.0)],
+        Framework::Tailwind => &[("", 0.0), ("sm", 640.0), ("md", 768.0), ("lg", 1024.0), ("xl", 1280.0), ("2xl", 1536.0)],
+    }
+}
+
+/// The breakpoint that applies at a viewport width ("" below the first one).
+pub fn breakpoint_at(fw: Framework, width: f32) -> &'static str {
+    breakpoints(fw).iter().rev().find(|(_, min)| width >= *min).map_or("", |(bp, _)| bp)
+}
+
+/// How a column sets its width in a 12-column layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnKind {
+    /// A Bootstrap `.row` child: `col-{bp}-{n}`.
+    Bootstrap,
+    /// A child of a Tailwind `grid`: `{bp}:col-span-{n}`.
+    TailwindGrid,
+}
+
+/// Whether `id` is a column whose width can be dragged, and how.
+pub fn column_kind(doc: &Document, id: crate::dom::NodeId) -> Option<ColumnKind> {
+    let parent = doc.parent(id)?;
+    let pe = doc.element(parent)?;
+    if pe.has_class("row") && uses(doc, Framework::Bootstrap) {
+        return Some(ColumnKind::Bootstrap);
+    }
+    if pe.has_class("grid") && pe.classes().any(|c| c.ends_with("grid-cols-12")) && uses(doc, Framework::Tailwind) {
+        return Some(ColumnKind::TailwindGrid);
+    }
+    None
+}
+
+fn class_prefix(kind: ColumnKind, bp: &str) -> String {
+    match kind {
+        ColumnKind::Bootstrap if bp.is_empty() => "col-".into(),
+        ColumnKind::Bootstrap => format!("col-{bp}-"),
+        ColumnKind::TailwindGrid if bp.is_empty() => "col-span-".into(),
+        ColumnKind::TailwindGrid => format!("{bp}:col-span-"),
+    }
+}
+
+/// The span (1–12) the column has at a viewport width: the class of the widest breakpoint at
+/// or below it.
+pub fn column_span(el: &crate::dom::Element, kind: ColumnKind, width: f32) -> Option<u8> {
+    governing_span(el, kind, width).map(|(_, n)| n)
+}
+
+/// The breakpoint whose span class applies at `width`, with that span.
+pub fn governing_span(el: &crate::dom::Element, kind: ColumnKind, width: f32) -> Option<(&'static str, u8)> {
+    let fw = if kind == ColumnKind::Bootstrap { Framework::Bootstrap } else { Framework::Tailwind };
+    for (bp, min) in breakpoints(fw).iter().rev() {
+        if width < *min {
+            continue;
+        }
+        let pre = class_prefix(kind, bp);
+        if let Some(n) = el.classes().find_map(|c| c.strip_prefix(pre.as_str()).and_then(|n| n.parse::<u8>().ok())) {
+            return Some((bp, n));
+        }
+    }
+    None
+}
+
+/// Which breakpoint a width drag at `width` should edit: the class that already sets the
+/// width there, unless that is the unprefixed base class (left alone so small screens keep
+/// their layout), in which case the breakpoint of `width` itself.
+pub fn resize_breakpoint(el: &crate::dom::Element, kind: ColumnKind, width: f32) -> &'static str {
+    let fw = if kind == ColumnKind::Bootstrap { Framework::Bootstrap } else { Framework::Tailwind };
+    match governing_span(el, kind, width) {
+        Some((bp, _)) if !bp.is_empty() => bp,
+        _ => breakpoint_at(fw, width),
+    }
+}
+
+/// Sets the column's span at breakpoint `bp`, replacing its span class for that breakpoint
+/// (and a bare `col` / `col-{bp}` in Bootstrap). Returns the class that was set.
+pub fn set_column_span(el: &mut crate::dom::Element, kind: ColumnKind, bp: &str, span: u8) -> String {
+    let span = span.clamp(1, 12);
+    let pre = class_prefix(kind, bp);
+    let bare = if bp.is_empty() { "col".to_string() } else { format!("col-{bp}") };
+    let old: Vec<String> = el
+        .classes()
+        .filter(|c| c.strip_prefix(pre.as_str()).is_some_and(|n| n.parse::<u8>().is_ok() || n == "auto") || (kind == ColumnKind::Bootstrap && *c == bare))
+        .map(str::to_string)
+        .collect();
+    for c in old {
+        el.remove_class(&c);
+    }
+    let class = format!("{pre}{span}");
+    el.add_class(&class);
+    class
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+    use crate::html::parse_document;
+
+    #[test]
+    fn resize_edits_the_governing_class() {
+        let doc = parse_document(&format!("<html><head>{BOOTSTRAP_LINK}</head><body><div class=\"row\"><div class=\"col-12 col-md-3\">a</div><div class=\"col-12\">b</div></div></body></html>"));
+        let cols = doc.find_all(doc.root(), "div");
+        let a = doc.element(cols[1]).unwrap();
+        let b = doc.element(cols[2]).unwrap();
+        assert_eq!(resize_breakpoint(a, ColumnKind::Bootstrap, 1280.0), "md");
+        assert_eq!(resize_breakpoint(a, ColumnKind::Bootstrap, 400.0), "");
+        assert_eq!(resize_breakpoint(b, ColumnKind::Bootstrap, 1280.0), "xl");
+    }
+
+    #[test]
+    fn bootstrap_column_spans() {
+        let doc = parse_document(&format!("<html><head>{BOOTSTRAP_LINK}</head><body><div class=\"row\"><div class=\"col-12 col-md-6 x\">a</div><div class=\"col\">b</div></div></body></html>"));
+        let cols = doc.find_all(doc.root(), "div");
+        let (a, b) = (cols[1], cols[2]);
+        assert_eq!(column_kind(&doc, a), Some(ColumnKind::Bootstrap));
+        assert_eq!(column_kind(&doc, cols[0]), None);
+        assert_eq!(breakpoint_at(Framework::Bootstrap, 1280.0), "xl");
+        assert_eq!(breakpoint_at(Framework::Bootstrap, 400.0), "");
+        let el = doc.element(a).unwrap();
+        assert_eq!(column_span(el, ColumnKind::Bootstrap, 1280.0), Some(6));
+        assert_eq!(column_span(el, ColumnKind::Bootstrap, 500.0), Some(12));
+        let mut el = el.clone();
+        assert_eq!(set_column_span(&mut el, ColumnKind::Bootstrap, "md", 4), "col-md-4");
+        assert_eq!(el.attr("class"), Some("col-12 x col-md-4"));
+        let mut eb = doc.element(b).unwrap().clone();
+        set_column_span(&mut eb, ColumnKind::Bootstrap, "", 3);
+        assert_eq!(eb.attr("class"), Some("col-3"));
+    }
+
+    #[test]
+    fn tailwind_grid_spans() {
+        let doc = parse_document(&format!("<html><head>{TAILWIND_SCRIPT}</head><body><div class=\"grid grid-cols-12 gap-4\"><div class=\"col-span-12 lg:col-span-8\">a</div></div></body></html>"));
+        let col = doc.find_all(doc.root(), "div")[1];
+        assert_eq!(column_kind(&doc, col), Some(ColumnKind::TailwindGrid));
+        let mut el = doc.element(col).unwrap().clone();
+        assert_eq!(column_span(&el, ColumnKind::TailwindGrid, 1100.0), Some(8));
+        assert_eq!(set_column_span(&mut el, ColumnKind::TailwindGrid, "lg", 6), "lg:col-span-6");
+        assert_eq!(el.attr("class"), Some("col-span-12 lg:col-span-6"));
+    }
+}
