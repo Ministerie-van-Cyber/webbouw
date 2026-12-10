@@ -1579,7 +1579,7 @@ fn matched_declarations<'a>(doc: &Document, id: NodeId, rules: &'a [CompiledRule
     out
 }
 
-fn substitute_vars(value: &str, vars: &HashMap<String, String>, depth: u32) -> String {
+pub fn substitute_vars(value: &str, vars: &HashMap<String, String>, depth: u32) -> String {
     if !value.contains("var(") || depth > 8 {
         return value.to_string();
     }

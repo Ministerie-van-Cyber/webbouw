@@ -97,7 +97,7 @@ impl WebbouwApp {
         if crt != before {
             self.set_crt(crt);
         }
-        ui.label(RichText::new("Shows in the live preview and the browser.").small().weak());
+        ui.label(RichText::new("Shows on the canvas too (View → Screen effects).").small().weak());
     }
 
     pub fn style_presets_menu(&mut self, ui: &mut Ui) {

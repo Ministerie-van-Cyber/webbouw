@@ -210,3 +210,78 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
+
+fn to_color32(c: webbouw_core::style::Color) -> Color32 {
+    let [r, g, b, a] = c.0;
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// Paints a page's full-screen overlay (CRT scanlines and vignette) over `rect`, the visible
+/// part of the page, which stands in for the browser window: the layers stay put while the
+/// page scrolls, like `position: fixed`.
+pub fn paint_screen_overlay(p: &Painter, rect: Rect, overlay: &webbouw_core::screen_fx::ScreenOverlay, zoom: f32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
+    let ppp = p.ctx().pixels_per_point();
+    for s in &overlay.scanlines {
+        let period = s.period * zoom;
+        let line = s.line * zoom;
+        let color = to_color32(s.color);
+        if period * ppp < 2.0 {
+            // Too fine to draw line by line: the average darkness.
+            p.rect_filled(rect, 0.0, color.gamma_multiply(line / period));
+            continue;
+        }
+        let mut mesh = Mesh::default();
+        let mut y = rect.top();
+        while y < rect.bottom() {
+            let y0 = (y * ppp).round() / ppp;
+            let h = (line * ppp).round().max(1.0) / ppp;
+            mesh.add_colored_rect(Rect::from_x_y_ranges(rect.x_range(), y0..=(y0 + h).min(rect.bottom())), color);
+            y += period;
+        }
+        p.add(Shape::mesh(mesh));
+    }
+    for v in &overlay.vignettes {
+        let color = to_color32(v.color);
+        let c = rect.center();
+        // 100% reaches the corners (farthest-corner).
+        let (rx, ry) = if v.circle {
+            let r = (rect.width().powi(2) + rect.height().powi(2)).sqrt() / 2.0;
+            (r, r)
+        } else {
+            (rect.width() / 2.0 * std::f32::consts::SQRT_2, rect.height() / 2.0 * std::f32::consts::SQRT_2)
+        };
+        const SEG: usize = 72;
+        const RINGS: usize = 16;
+        // Rings from the clear centre out to the last stop, then a solid band to past the corners.
+        let mut ts: Vec<(f32, Color32)> = (0..=RINGS)
+            .map(|i| {
+                let f = i as f32 / RINGS as f32;
+                (v.inner + (v.outer - v.inner) * f, color.gamma_multiply(f))
+            })
+            .collect();
+        let far = (rect.width().powi(2) + rect.height().powi(2)).sqrt() / rx.min(ry) + 0.1;
+        if far > v.outer {
+            ts.push((far, color));
+        }
+        let mut mesh = Mesh::default();
+        for (ri, (t, col)) in ts.iter().enumerate() {
+            for si in 0..SEG {
+                let a = si as f32 / SEG as f32 * std::f32::consts::TAU;
+                mesh.vertices.push(Vertex { pos: pos2(c.x + a.cos() * rx * t, c.y + a.sin() * ry * t), uv: WHITE_UV, color: *col });
+            }
+            if ri > 0 {
+                let (b0, b1) = (((ri - 1) * SEG) as u32, (ri * SEG) as u32);
+                for si in 0..SEG as u32 {
+                    let sn = (si + 1) % SEG as u32;
+                    mesh.add_triangle(b0 + si, b0 + sn, b1 + si);
+                    mesh.add_triangle(b0 + sn, b1 + sn, b1 + si);
+                }
+            }
+        }
+        p.add(Shape::mesh(mesh));
+    }
+}

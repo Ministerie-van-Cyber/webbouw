@@ -20,6 +20,7 @@ pub mod frameworks;
 pub mod html;
 pub mod library;
 pub mod presets;
+pub mod screen_fx;
 pub mod page;
 pub mod style;
 pub mod tailwind;
