@@ -122,6 +122,8 @@ pub struct PageState {
     /// Unscaled computed styles per viewport (main view first; a few are kept).
     pub styles: Vec<(u64, (u32, u32), Arc<HashMap<NodeId, ComputedStyle>>)>,
     pub matched: Option<((u64, Option<NodeId>, (u32, u32)), Vec<MatchedRule>)>,
+    /// Full-screen overlay layers (CRT effect) per revision and viewport.
+    pub overlay: Vec<(u64, (u32, u32), Arc<webbouw_core::screen_fx::ScreenOverlay>)>,
     pub scroll_to_selection: bool,
     pub scroll_to_selection_tree: bool,
 }
@@ -144,6 +146,7 @@ impl PageState {
             layout2: None,
             styles: Vec::new(),
             matched: None,
+            overlay: Vec::new(),
             scroll_to_selection: false,
             scroll_to_selection_tree: false,
         }
@@ -236,6 +239,8 @@ pub struct WebbouwApp {
     pub show_outlines: bool,
     /// Grid tracks, Bootstrap columns and flex items of the selection on the canvas.
     pub show_guides: bool,
+    /// Paint full-screen effects such as the CRT screen on the canvas.
+    pub show_screen_fx: bool,
     /// Breakpoint the framework controls edit ("" = all widths).
     pub fw_breakpoint: String,
     pub confirm_quit: bool,
@@ -307,6 +312,7 @@ impl WebbouwApp {
             inline_edit: None,
             show_outlines: false,
             show_guides: true,
+            show_screen_fx: cc.storage.and_then(|s| eframe::get_value(s, "screen_fx")).unwrap_or(true),
             fw_breakpoint: String::new(),
             confirm_quit: false,
             confirm_close: None,
@@ -403,6 +409,27 @@ impl WebbouwApp {
         }
         ps.styles.push((rev, vk, styles.clone()));
         styles
+    }
+
+    /// The page's full-screen overlay layers at a viewport size (cached).
+    pub fn screen_overlay(&mut self, vp: (f32, f32)) -> Arc<webbouw_core::screen_fx::ScreenOverlay> {
+        let vk = (vp.0 as u32, vp.1 as u32);
+        let rev = self.ps_ref().page.revision();
+        self.ps().overlay.retain(|(r, _, _)| *r == rev);
+        if let Some((_, _, o)) = self.ps_ref().overlay.iter().find(|(_, v, _)| *v == vk) {
+            return o.clone();
+        }
+        let styles = self.styles_at(vp);
+        let ps = self.ps();
+        let vars = ps.page.doc.body().and_then(|b| styles.get(&b)).map(|s| s.vars.clone()).unwrap_or_default();
+        let sheets: Vec<css::Stylesheet> = ps.page.sheets().iter().map(|s| s.sheet.clone()).collect();
+        let refs: Vec<&css::Stylesheet> = sheets.iter().collect();
+        let o = Arc::new(webbouw_core::screen_fx::screen_overlay(&refs, &vars, vp));
+        if ps.overlay.len() >= 4 {
+            ps.overlay.remove(0);
+        }
+        ps.overlay.push((rev, vk, o.clone()));
+        o
     }
 
     /// Author rules matching the selected element (cached).
@@ -1344,6 +1371,8 @@ impl WebbouwApp {
                 ui.checkbox(&mut self.show_code, "Code editor");
                 ui.checkbox(&mut self.show_outlines, "Element outlines");
                 ui.checkbox(&mut self.show_guides, "Layout guides (grid, columns, flex)");
+                ui.checkbox(&mut self.show_screen_fx, "Screen effects (CRT)")
+                    .on_hover_text("Show the page's scanlines and vignette on the canvas. Turn off for precise work; the page itself keeps them.");
                 if ui.checkbox(&mut self.dark, "Dark theme").changed() {
                     ui.ctx().set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
                 }
@@ -2013,6 +2042,7 @@ impl eframe::App for WebbouwApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "recent", &self.recent);
         eframe::set_value(storage, "dark", &self.dark);
+        eframe::set_value(storage, "screen_fx", &self.show_screen_fx);
         eframe::set_value(storage, "mcp", &self.mcp_enabled);
         eframe::set_value(storage, "nietje", &self.nietje.mode);
         eframe::set_value(storage, "ai", &self.ai.settings);

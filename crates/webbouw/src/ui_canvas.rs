@@ -9,7 +9,7 @@ use webbouw_core::page::InsertPosition;
 
 use crate::app::{DragPayload, LayoutKey, WebbouwApp};
 use crate::layout::{layout_document, scale_style, Layout, LayoutParams};
-use crate::paint::paint_layout;
+use crate::paint::{paint_layout, paint_screen_overlay};
 
 pub const ACCENT: Color32 = Color32::from_rgb(76, 125, 255);
 const HOVER: Color32 = Color32::from_rgb(120, 170, 255);
@@ -197,6 +197,10 @@ impl WebbouwApp {
             painter.rect_filled(page_rect, 0.0, layout.page_bg);
             let page_painter = painter.with_clip_rect(page_rect.intersect(painter.clip_rect()));
             paint_layout(&page_painter, &layout, origin.to_vec2(), &mut self.images);
+            if self.show_screen_fx {
+                let fx = self.screen_overlay((width, height));
+                paint_screen_overlay(&page_painter, page_painter.clip_rect(), &fx, zoom);
+            }
             let to_page = |p: Pos2| pos2(p.x - origin.x, p.y - origin.y);
             let to_screen = |r: Rect| r.translate(origin.to_vec2());
             let pointer = ctx.pointer_hover_pos().filter(|p| rect.contains(*p) && ui.clip_rect().contains(*p));
@@ -323,6 +327,10 @@ impl WebbouwApp {
             let page_painter = painter.with_clip_rect(page_rect.intersect(painter.clip_rect()));
             self.canvas_rect = Some(page_rect.intersect(painter.clip_rect()));
             paint_layout(&page_painter, &layout, origin.to_vec2(), &mut self.images);
+            if self.show_screen_fx {
+                let fx = self.screen_overlay(self.viewport());
+                paint_screen_overlay(&page_painter, page_painter.clip_rect(), &fx, self.zoom);
+            }
             // Device label.
             painter.text(
                 page_rect.left_top() - vec2(0.0, 6.0),
