@@ -5113,23 +5113,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "webbrowser"
-version = "1.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13b31216ad837f3f4062538be333d8431d37c11832ef86924a3d0ad50defdc2f"
-dependencies = [
- "jni",
- "log",
- "ndk-context",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "url",
- "web-sys",
-]
-
-[[package]]
-name = "webcraft"
+name = "webbouw"
 version = "0.1.0"
 dependencies = [
  "eframe",
@@ -5144,12 +5128,28 @@ dependencies = [
  "serde_json",
  "tokio",
  "ureq",
- "webcraft-core",
+ "webbouw-core",
 ]
 
 [[package]]
-name = "webcraft-core"
+name = "webbouw-core"
 version = "0.1.0"
+
+[[package]]
+name = "webbrowser"
+version = "1.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13b31216ad837f3f4062538be333d8431d37c11832ef86924a3d0ad50defdc2f"
+dependencies = [
+ "jni",
+ "log",
+ "ndk-context",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "url",
+ "web-sys",
+]
 
 [[package]]
 name = "webpki-root-certs"

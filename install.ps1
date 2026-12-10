@@ -1,28 +1,28 @@
-# WebCraft installer for Windows.
+# Webbouw installer for Windows.
 # Run it from the unzipped (or cloned) folder in PowerShell:
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
 #   -NoShortcut   don't create Start menu / desktop shortcuts
-#   -Uninstall    remove WebCraft and its shortcuts
+#   -Uninstall    remove Webbouw and its shortcuts
 param([switch]$NoShortcut, [switch]$Uninstall)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-$exe = Join-Path $cargoBin "webcraft.exe"
-$startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\WebCraft.lnk"
-$desktop = Join-Path ([Environment]::GetFolderPath("Desktop")) "WebCraft.lnk"
-$iconDir = Join-Path $env:LOCALAPPDATA "WebCraft"
-$icon = Join-Path $iconDir "webcraft.ico"
+$exe = Join-Path $cargoBin "webbouw.exe"
+$startMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Webbouw.lnk"
+$desktop = Join-Path ([Environment]::GetFolderPath("Desktop")) "Webbouw.lnk"
+$iconDir = Join-Path $env:LOCALAPPDATA "Webbouw"
+$icon = Join-Path $iconDir "webbouw.ico"
 
 if ($Uninstall) {
-    Write-Host "Removing WebCraft" -ForegroundColor Cyan
-    if (Get-Command cargo -ErrorAction SilentlyContinue) { cargo uninstall webcraft 2>$null }
+    Write-Host "Removing Webbouw" -ForegroundColor Cyan
+    if (Get-Command cargo -ErrorAction SilentlyContinue) { cargo uninstall webbouw 2>$null }
     Remove-Item $startMenu, $desktop, $icon -ErrorAction SilentlyContinue
     Write-Host "Done. Your pages and projects are untouched."
     exit 0
 }
 
-Write-Host "WebCraft installer (Windows)" -ForegroundColor Cyan
+Write-Host "Webbouw installer (Windows)" -ForegroundColor Cyan
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     if (Test-Path (Join-Path $cargoBin "cargo.exe")) {
@@ -37,8 +37,12 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     }
 }
 
-Write-Host "Building WebCraft (the first build takes a few minutes)..." -ForegroundColor Cyan
-cargo install --path crates/webcraft --locked --force
+Write-Host "Building Webbouw (the first build takes a few minutes)..." -ForegroundColor Cyan
+cargo install --path crates/webbouw --locked --force
+# Webbouw used to be called WebCraft: remove the old program and shortcuts (settings move over
+# automatically on the first start).
+cargo uninstall webcraft 2>$null
+Remove-Item (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\WebCraft.lnk"), (Join-Path ([Environment]::GetFolderPath("Desktop")) "WebCraft.lnk") -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0) { Write-Host "Build failed." -ForegroundColor Red; exit 1 }
 Write-Host "Installed: $exe"
 
@@ -58,4 +62,4 @@ if (-not $NoShortcut) {
 }
 
 Write-Host ""
-Write-Host "Done! Start WebCraft from the Start menu or the desktop shortcut." -ForegroundColor Green
+Write-Host "Done! Start Webbouw from the Start menu or the desktop shortcut." -ForegroundColor Green

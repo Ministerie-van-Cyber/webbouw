@@ -1,6 +1,9 @@
-# WebCraft
+# Webbouw
 
-WebCraft is a visual HTML & CSS editor written entirely in Rust (egui/eframe). Start it like any
+*A tool of the Ministerie van Cyber.* Webbouw was previously called WebCraft; settings from
+WebCraft are moved over automatically on the first start.
+
+Webbouw is a visual HTML & CSS editor written entirely in Rust (egui/eframe). Start it like any
 other app, pick a template or open a page or site folder, click elements on the canvas or in the
 DOM tree and edit structure, content and CSS visually, with a live preview in your browser.
 Works with **Bootstrap 5** and **Tailwind CSS**. Optionally an **AI assistant** works side by
@@ -8,7 +11,7 @@ side with you (bring your own model: Claude, ChatGPT, Gemini, … or a local LLM
 connect over **MCP**, and **Nietje** keeps you company.
 
 **Install:** see [INSTALL.md](INSTALL.md). In short: `./install.sh` on macOS/Linux,
-`install.ps1` on Windows. Both give you a WebCraft app in your app menu.
+`install.ps1` on Windows. Both give you a Webbouw app in your app menu.
 
 ## Features
 
@@ -37,14 +40,14 @@ connect over **MCP**, and **Nietje** keeps you company.
 - **Code editor** with syntax highlighting for the page, the selected element and every
   stylesheet (Ctrl+Enter applies).
 - **Live preview** through a built-in web server: reloads automatically, and clicking in the
-  browser selects the element in WebCraft.
+  browser selects the element in Webbouw.
 - Multiple pages in tabs, undo/redo with a **History** panel (click a step to go back to it),
   project panel.
 - **Components**: right-click an element → *Component → Create component*. Copies are kept in
   step: change one and choose *Update all copies* to update it on every page of the site.
   *Editable areas* inside a component keep their own content per copy.
 - **Master pages**: mark areas of a page as editable and it becomes a master page. *New page*
-  can start from it; after you save the master, WebCraft offers to update the pages made from it
+  can start from it; after you save the master, Webbouw offers to update the pages made from it
   (their editable areas, title and description stay). See *Tools → Components & master pages*.
   Components live in `_components/` of the site; pages only get `data-wc-…` attributes.
 - **My blocks**: save any element (with its CSS) as a block and reuse it in every project.
@@ -53,10 +56,10 @@ connect over **MCP**, and **Nietje** keeps you company.
   clicking a font adds its `@font-face`.
 - **Find & replace** (Ctrl+F) in text and attributes; **Check page** (Tools) finds broken links
   and images, missing alt texts and labels, heading order, duplicate ids and missing meta tags.
-- Pages changed by another program reload automatically (or WebCraft asks, if you have unsaved
+- Pages changed by another program reload automatically (or Webbouw asks, if you have unsaved
   edits).
 - **Export & publish** (File menu): export the site to a folder or ZIP, or upload it to your
-  web host over FTPS, SFTP or plain FTP, only sending what changed. WebCraft's `data-wc-…`
+  web host over FTPS, SFTP or plain FTP, only sending what changed. Webbouw's `data-wc-…`
   markers are removed on export unless you keep them.
   - **SFTP** logs in with a password or a private key file; the password then unlocks an
     encrypted key. The first connection shows the server's key fingerprint for you to confirm,
@@ -64,11 +67,11 @@ connect over **MCP**, and **Nietje** keeps you company.
     refused.
   - Each file is uploaded under a temporary name and then renamed, so visitors never get half a
     file.
-  - **Dropped connections**: WebCraft reconnects (after 2, 5, 10 and 20 seconds) and carries on
+  - **Dropped connections**: Webbouw reconnects (after 2, 5, 10 and 20 seconds) and carries on
     where it stopped.
   - If the server stays unreachable, the files that were not uploaded are saved in a local
-    **upload queue** in WebCraft's data folder. The *Unfinished uploads* window offers to push
-    them now, and again every time WebCraft starts, until you push or discard them.
+    **upload queue** in Webbouw's data folder. The *Unfinished uploads* window offers to push
+    them now, and again every time Webbouw starts, until you push or discard them.
   - Publishing the site normally later also replaces the queued copy.
 - **Bootstrap & Tailwind**: see below.
 - **Cyberpunk and retro web**: style presets, blocks, templates and an 88×31 button placer, see
@@ -84,10 +87,10 @@ Start from the **Bootstrap starter** or **Tailwind starter** template, insert a 
 automatically), or use **Tools → Frameworks** / **CSS rules → + Framework** on any page. Pages
 stay standard HTML that links the framework from the jsDelivr CDN, so they work anywhere.
 
-- **Bootstrap 5.3** CSS is bundled in WebCraft, so the canvas renders Bootstrap pages exactly
+- **Bootstrap 5.3** CSS is bundled in Webbouw, so the canvas renders Bootstrap pages exactly
   offline. The Bootstrap stylesheet shows up read-only in the CSS panel; override it with your
   own rules.
-- **Tailwind CSS**: WebCraft generates the utilities your page uses (spacing, sizing, flex, grid,
+- **Tailwind CSS**: Webbouw generates the utilities your page uses (spacing, sizing, flex, grid,
   colours with `/opacity`, gradients, typography, borders, radius, shadows, rings, arbitrary
   values like `w-[37rem]`, variants such as `md:`, `lg:`, `hover:`, `dark:`, `!`) and shows them as
   a read-only *Tailwind (generated)* stylesheet. The class field in the Element panel
@@ -158,7 +161,7 @@ click, and right-clicking an element offers *Ask AI* with the same prompts for j
 | Other OpenAI-compatible | a base URL (key optional) |
 
 **Local models.** Pick Ollama, LM Studio or llama.cpp and the settings show **models
-recommended for your computer**: WebCraft checks RAM, GPU/VRAM (NVIDIA, AMD, Apple Silicon) and
+recommended for your computer**: Webbouw checks RAM, GPU/VRAM (NVIDIA, AMD, Apple Silicon) and
 ranks a curated list of models that call tools reliably and write good HTML/CSS, preferring
 models with vision. Each shows its size and whether it runs fast, ok or slowly here.
 
@@ -177,13 +180,13 @@ Give local servers a context of 32k tokens or more (Ollama: `OLLAMA_CONTEXT_LENG
 **Fetch** lists the provider's models and tests the connection. With *vision* on, the model can
 take screenshots of the canvas to check its work (needs a multimodal model). Local models should
 support tool calling (e.g. Qwen 3, Llama 3.1+, Mistral Small). Keys are kept in memory unless you
-tick *Remember API keys*, which stores them in `ai-keys.json` in WebCraft's data folder (readable
-only by your user). WebCraft never sends anything until you send a message.
+tick *Remember API keys*, which stores them in `ai-keys.json` in Webbouw's data folder (readable
+only by your user). Webbouw never sends anything until you send a message.
 
 ## MCP: let AI assistants edit your pages
 
 Switch it on under **Tools → MCP server for AI assistants** (or on the start screen, or start
-with `webcraft --mcp`). WebCraft then listens on `http://127.0.0.1:7879/mcp` (Streamable HTTP).
+with `webbouw --mcp`). Webbouw then listens on `http://127.0.0.1:7879/mcp` (Streamable HTTP).
 It only listens on your own computer and refuses requests coming from websites.
 
 **Tools → MCP setup…** shows the exact snippets with copy buttons.
@@ -191,14 +194,14 @@ It only listens on your own computer and refuses requests coming from websites.
 Claude Code:
 
 ```bash
-claude mcp add --transport http webcraft http://127.0.0.1:7879/mcp
+claude mcp add --transport http webbouw http://127.0.0.1:7879/mcp
 ```
 
 Claude Desktop and other clients that start a command (stdio): add this to the config file and
-keep WebCraft running with MCP switched on.
+keep Webbouw running with MCP switched on.
 
 ```json
-{ "mcpServers": { "webcraft": { "command": "/absolute/path/to/webcraft",
+{ "mcpServers": { "webbouw": { "command": "/absolute/path/to/webbouw",
     "args": ["--mcp-bridge", "http://127.0.0.1:7879/mcp"] } } }
 ```
 
@@ -238,11 +241,11 @@ Click Nietje for wisdom; *zzz* keeps it quiet for 10 minutes.
 ## Command line
 
 ```
-webcraft [options] [page.html | site-folder]…
+webbouw [options] [page.html | site-folder]…
 
   --mcp                  start the MCP server (remembered)
   --no-mcp               don't start the MCP server (remembered)
-  --mcp-bridge [url]     stdio MCP server forwarding to a running WebCraft; no window
+  --mcp-bridge [url]     stdio MCP server forwarding to a running Webbouw; no window
   --write-icon <file>    write the app icon (.png or .ico) and exit
   -h, --help / -V, --version
 ```
@@ -270,7 +273,7 @@ On macOS, Ctrl is Cmd.
 ## Building from source
 
 ```bash
-cargo run --release -p webcraft -- examples/demo-site
+cargo run --release -p webbouw -- examples/demo-site
 cargo test
 ```
 
@@ -278,7 +281,7 @@ cargo test
 
 ```
 crates/
-  webcraft-core/   no GUI dependencies
+  webbouw-core/   no GUI dependencies
     dom.rs         arena DOM with tree operations
     html.rs        forgiving HTML parser and tidy serializer
     css.rs         stylesheet model, selectors, specificity, media queries
@@ -293,7 +296,7 @@ crates/
     text_fx.rs     text effects and wrapping a text selection in a span
     frameworks.rs  Bootstrap (bundled CSS) and Tailwind integration
     tailwind.rs    Tailwind utility generator and class suggestions
-  webcraft/        the desktop app (egui/eframe)
+  webbouw/        the desktop app (egui/eframe)
     welcome.rs     start screen
     layout.rs      layout engine → paint items and hit boxes
     paint.rs       painting the layout
@@ -323,13 +326,13 @@ install.sh, install.ps1  installers
 
 The layout engine approximates a browser: no `z-index`, no SVG rendering, no transforms or
 animations, remote (http) images are shown as placeholders, and JavaScript doesn't run. Tailwind
-utilities are generated by WebCraft (the common v3/v4 utility set with the classic colour
+utilities are generated by Webbouw (the common v3/v4 utility set with the classic colour
 palette), so colours can differ slightly from Tailwind 4's. Use the live preview for an exact
 rendering.
 
 ## Licences
 
-WebCraft is MIT licensed. The bundled Liberation fonts are under the SIL Open Font License 1.1
+Webbouw is MIT licensed. The bundled Liberation fonts are under the SIL Open Font License 1.1
 (see `assets/fonts/LICENSE-Liberation.txt`). Bootstrap's CSS (MIT, `assets/frameworks/`) is
 bundled; Tailwind's colour palette and class names come from Tailwind CSS (MIT, see
 `assets/frameworks/LICENSE-tailwindcss.txt`).

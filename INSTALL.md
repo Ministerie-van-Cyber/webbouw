@@ -1,6 +1,6 @@
-# Installing WebCraft
+# Installing Webbouw
 
-WebCraft is built from source with one script. Afterwards it is a normal app: start it from your
+Webbouw is built from source with one script. Afterwards it is a normal app: start it from your
 app menu, Launchpad or Start menu, and it opens with a start screen.
 
 ## 1. Download
@@ -36,10 +36,10 @@ The script:
   - **Linux**: a C compiler, `libxkbcommon-x11`, OpenGL and `xdg-desktop-portal` (for the file
     dialogs), through apt, dnf or pacman, with sudo
 - installs Rust through rustup if you don't have it yet
-- builds WebCraft and puts it in `~/.cargo/bin/webcraft` (the first build takes a few minutes)
-- creates an app launcher with the WebCraft icon, so you never need the terminal again:
-  - **macOS**: `~/Applications/WebCraft.app` (Spotlight, Launchpad, drag it to the Dock)
-  - **Linux**: a WebCraft entry in your app menu; it also shows up under *Open with* for `.html`
+- builds Webbouw and puts it in `~/.cargo/bin/webbouw` (the first build takes a few minutes)
+- creates an app launcher with the Webbouw icon, so you never need the terminal again:
+  - **macOS**: `~/Applications/Webbouw.app` (Spotlight, Launchpad, drag it to the Dock)
+  - **Linux**: a Webbouw entry in your app menu; it also shows up under *Open with* for `.html`
     files
 
 Options: `./install.sh -y` says yes to everything, `--no-launcher` skips the app launcher.
@@ -56,12 +56,12 @@ Options: `./install.sh -y` says yes to everything, `--no-launcher` skips the app
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-This builds WebCraft and adds a WebCraft shortcut to the Start menu and the desktop.
+This builds Webbouw and adds a Webbouw shortcut to the Start menu and the desktop.
 (The Windows script is not tested as thoroughly as the macOS/Linux one.)
 
 ## 3. Start
 
-Open **WebCraft** from your apps. The start screen lets you:
+Open **Webbouw** from your apps. The start screen lets you:
 
 - start a **new page** (empty, or from one of the template previews)
 - create a **new project**: a site folder with an `index.html` from a template
@@ -71,7 +71,7 @@ Open **WebCraft** from your apps. The start screen lets you:
 You can also drop an `.html` file or a folder on the window. Closing the last page
 (File → Close page, Ctrl+W) brings you back to the start screen.
 
-From a terminal works too: `webcraft`, `webcraft page.html` or `webcraft my-site/`. Is `webcraft`
+From a terminal works too: `webbouw`, `webbouw page.html` or `webbouw my-site/`. Is `webbouw`
 not found right away? Open a new terminal, so `~/.cargo/bin` is in your PATH.
 
 ## Updating
@@ -89,8 +89,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall  # Windows
 ```
 
 Settings (recent files, theme, MCP, Nietje and AI choices; and `ai-keys.json` if you let
-WebCraft remember AI API keys) live in `~/.local/share/webcraft`
-(Linux), `~/Library/Application Support/WebCraft` (macOS) or `%APPDATA%\WebCraft` (Windows).
+Webbouw remember AI API keys) live in `~/.local/share/webbouw`
+(Linux), `~/Library/Application Support/Webbouw` (macOS) or `%APPDATA%\Webbouw` (Windows).
 The uninstaller leaves them in place; delete that folder to remove them too.
 
 The build needs only Rust and a C compiler that your platform already uses for Rust (no CMake):
